@@ -1,0 +1,244 @@
+package gen
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/amnezia-vpn/amneziawg-go/v3/conn/bindtest"
+	"github.com/amnezia-vpn/amneziawg-go/v3/device"
+	"github.com/amnezia-vpn/amneziawg-go/v3/tun/tuntest"
+)
+
+// toUAPI converts an awg-quick config into the UAPI text the device takes,
+// like `awg setconf` does. endpoint overrides the peer Endpoint.
+func toUAPI(t *testing.T, conf, endpoint string) string {
+	t.Helper()
+	b64hex := func(v string) string {
+		raw, err := base64.StdEncoding.DecodeString(v)
+		if err != nil || len(raw) != 32 {
+			t.Fatalf("bad key %q: %v", v, err)
+		}
+		return hex.EncodeToString(raw)
+	}
+	dev := map[string]string{
+		"Jc": "jc", "Jmin": "jmin", "Jmax": "jmax",
+		"S1": "s1", "S2": "s2", "S3": "s3", "S4": "s4",
+		"H1": "h1", "H2": "h2", "H3": "h3", "H4": "h4",
+		"I1": "i1", "I2": "i2", "I3": "i3", "I4": "i4", "I5": "i5",
+		"ContentPaddingAddition": "content_padding_addition",
+		"RekeyAfterTime":         "rekey_after_time",
+		"RekeyTimeout":           "rekey_timeout",
+		"RejectAfterTime":        "reject_after_time",
+		"KeepaliveTimeout":       "keepalive_timeout",
+		"MaxHandshakeAttempts":   "max_handshake_attempts",
+	}
+	var out strings.Builder
+	out.WriteString("replace_peers=true\n")
+	for _, line := range strings.Split(conf, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || line == "[Interface]" || line == "[Peer]" {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("bad line %q", line)
+		}
+		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
+		switch key {
+		case "PrivateKey":
+			fmt.Fprintf(&out, "private_key=%s\n", b64hex(val))
+		case "HeaderProtectionKey":
+			fmt.Fprintf(&out, "header_protection_key=%s\n", b64hex(val))
+		case "RandomTrailers", "DisableCookies":
+			name := map[string]string{"RandomTrailers": "random_trailers", "DisableCookies": "disable_cookies"}[key]
+			fmt.Fprintf(&out, "%s=%t\n", name, val == "on")
+		case "PublicKey":
+			fmt.Fprintf(&out, "public_key=%s\nprotocol_version=1\nreplace_allowed_ips=true\n", b64hex(val))
+		case "PresharedKey":
+			fmt.Fprintf(&out, "preshared_key=%s\n", b64hex(val))
+		case "AllowedIPs":
+			for _, ip := range strings.Split(val, ",") {
+				fmt.Fprintf(&out, "allowed_ip=%s\n", strings.TrimSpace(ip))
+			}
+		case "Endpoint":
+			fmt.Fprintf(&out, "endpoint=%s\n", endpoint)
+		case "PersistentKeepalive":
+			fmt.Fprintf(&out, "persistent_keepalive_interval=%s\n", val)
+		case "Address", "DNS", "MTU", "PostUp", "PostDown", "ListenPort":
+		default:
+			uapi, ok := dev[key]
+			if !ok {
+				t.Fatalf("unknown key %q", key)
+			}
+			fmt.Fprintf(&out, "%s=%s\n", uapi, val)
+		}
+	}
+	return out.String()
+}
+
+func listenPort(t *testing.T, d *device.Device) string {
+	t.Helper()
+	s, err := d.IpcGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if v, ok := strings.CutPrefix(line, "listen_port="); ok {
+			return v
+		}
+	}
+	t.Fatal("no listen_port")
+	return ""
+}
+
+// transit sends pings until one arrives. Upstream amneziawg-go reads S4
+// before its TUN reader blocks, so the very first packet after the
+// device is configured goes out with stale padding and is dropped (fixed
+// in the lxstVxnteezy fork). Real traffic retransmits; so does this.
+func transit(t *testing.T, from, to *tuntest.ChannelTUN, src, dst netip.Addr) {
+	t.Helper()
+	msg := tuntest.Ping(dst, src)
+	deadline := time.After(10 * time.Second)
+	for attempt := 0; ; attempt++ {
+		from.Outbound <- msg
+		select {
+		case got := <-to.Inbound:
+			if !bytes.Equal(got, msg) {
+				t.Fatal("packet corrupted in transit")
+			}
+			if attempt > 1 {
+				t.Errorf("%s -> %s needed %d retries", src, dst, attempt)
+			}
+			return
+		case <-time.After(time.Second):
+		case <-deadline:
+			t.Fatalf("%s -> %s did not transit", src, dst)
+		}
+	}
+}
+
+// pair renders server and client configs for a level.
+func pair(t *testing.T, level Level) (srv, cli string, srvAddr, cliAddr netip.Addr) {
+	t.Helper()
+	obf, err := NewObfuscation(level)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ipk, err := IPackets(level, "vpn.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, ck, psk := NewKeyPair(), NewKeyPair(), NewPSK()
+	srvAddr = netip.MustParseAddr("10.66.66.1")
+	cliAddr = netip.MustParseAddr("10.66.66.2")
+	srv = ServerConfig(Server{
+		PrivateKey: sk.Private, Address: netip.PrefixFrom(srvAddr, 24),
+		ListenPort: 443, MTU: 1280, Obf: obf,
+	}, []Peer{{Name: "c1", PublicKey: ck.Public, PSK: psk, Address: cliAddr}})
+	cli = ClientConfig(Client{
+		PrivateKey: ck.Private, PSK: psk, Address: cliAddr, DNS: "1.1.1.1", MTU: 1280,
+		IPackets: ipk, ServerPublicKey: sk.Public, Endpoint: "vpn.example.com:443", Obf: obf,
+	})
+	return
+}
+
+// TestLevelsWorkInOfficialCore loads the configs of every level into the
+// upstream amneziawg-go and checks traffic flows both ways.
+func TestLevelsWorkInOfficialCore(t *testing.T) {
+	for _, level := range Levels {
+		t.Run(string(level), func(t *testing.T) {
+			srvConf, cliConf, srvAddr, cliAddr := pair(t, level)
+			binds := bindtest.NewChannelBinds()
+			srvTun, cliTun := tuntest.NewChannelTUN(), tuntest.NewChannelTUN()
+			logger := device.NewLogger(device.LogLevelError, string(level)+": ")
+			srv := device.NewDevice(srvTun.TUN(), binds[0], logger)
+			cli := device.NewDevice(cliTun.TUN(), binds[1], logger)
+			t.Cleanup(srv.Close)
+			t.Cleanup(cli.Close)
+
+			if err := srv.IpcSet(toUAPI(t, srvConf, "")); err != nil {
+				t.Fatalf("server config rejected: %v\n%s", err, srvConf)
+			}
+			if err := srv.Up(); err != nil {
+				t.Fatal(err)
+			}
+			if err := cli.IpcSet(toUAPI(t, cliConf, "127.0.0.1:"+listenPort(t, srv))); err != nil {
+				t.Fatalf("client config rejected: %v", err)
+			}
+			if err := cli.Up(); err != nil {
+				t.Fatal(err)
+			}
+			transit(t, cliTun, srvTun, cliAddr, srvAddr)
+			transit(t, srvTun, cliTun, srvAddr, cliAddr)
+		})
+	}
+}
+
+func TestLevelsEmitOnlyTheirKeys(t *testing.T) {
+	cases := map[Level]struct{ has, hasNot []string }{
+		Level10: {[]string{"Jc =", "S2 =", "H4 ="}, []string{"S3 =", "I1 =", "HeaderProtectionKey", "RekeyAfterTime", "RandomTrailers", "PersistentKeepalive = 20-30"}},
+		Level15: {[]string{"I1 =", "I2 ="}, []string{"S3 =", "HeaderProtectionKey"}},
+		Level20: {[]string{"S3 =", "S4 ="}, []string{"HeaderProtectionKey", "RandomTrailers"}},
+		Level30: {[]string{"HeaderProtectionKey", "ContentPaddingAddition", "RekeyAfterTime", "PersistentKeepalive = 20-30"}, []string{"RandomTrailers"}},
+		Level31: {[]string{"RandomTrailers = on"}, nil},
+	}
+	for level, c := range cases {
+		_, cli, _, _ := pair(t, level)
+		for _, s := range c.has {
+			if !strings.Contains(cli, s) {
+				t.Errorf("%s: config lacks %q", level, s)
+			}
+		}
+		for _, s := range c.hasNot {
+			if strings.Contains(cli, s) {
+				t.Errorf("%s: config contains %q", level, s)
+			}
+		}
+	}
+	// 1.0 uses single H values, 2.0+ ranges
+	o10, _ := NewObfuscation(Level10)
+	o20, _ := NewObfuscation(Level20)
+	if strings.Contains(o10.H1, "-") || !strings.Contains(o20.H1, "-") {
+		t.Errorf("H1: 1.0 %q, 2.0 %q", o10.H1, o20.H1)
+	}
+}
+
+func TestServerConfigNAT(t *testing.T) {
+	srv, _, _, _ := pair(t, Level31)
+	for _, want := range []string{"MTU = 1280", "-m conntrack --ctstate RELATED,ESTABLISHED", "ip -4 route show default", "-s 10.66.66.0/24"} {
+		if !strings.Contains(srv, want) {
+			t.Errorf("server config lacks %q", want)
+		}
+	}
+	if strings.Contains(srv, "\nI1 =") {
+		t.Error("server config carries I-packets")
+	}
+}
+
+func TestDefaultSNI(t *testing.T) {
+	if sni, mismatch := DefaultSNI("VPN.Example.com"); sni != "vpn.example.com" || mismatch {
+		t.Errorf("domain endpoint: %q %v", sni, mismatch)
+	}
+	if _, mismatch := DefaultSNI("203.0.113.5"); !mismatch {
+		t.Error("IP endpoint not reported as mismatched")
+	}
+}
+
+func TestValidWAN(t *testing.T) {
+	for _, ok := range []string{"eth0", "ens3", "enp1s0", "wlan0.100"} {
+		if !ValidWAN(ok) {
+			t.Errorf("%q rejected", ok)
+		}
+	}
+	for _, bad := range []string{"", "eth0; rm -rf /", "$(id)", "a b", "averyveryverylongname"} {
+		if ValidWAN(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

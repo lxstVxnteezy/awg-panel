@@ -1,0 +1,33 @@
+{{define "content"}}
+{{with .Data}}
+<section class="card">
+  <h1>Сервер</h1>
+  <div class="status">
+    <span class="dot {{if .Up}}on{{end}}"></span>
+    Интерфейс <b>{{.Form.Interface}}</b> {{if .Up}}работает{{else}}остановлен{{end}}
+    · ядро: <b>{{.Core}}</b>{{if .Tools}} · {{.Tools}}{{end}}
+  </div>
+  <p class="muted">{{.Suggest}}</p>
+  <p class="muted">Публичный ключ сервера: <code>{{.PubKey}}</code></p>
+  <div class="actions">
+    {{if .Up}}
+      <form method="post" action="{{base}}server/restart" class="inline"><button>Перезапустить</button></form>
+      <form method="post" action="{{base}}server/stop" class="inline" data-confirm="Остановить интерфейс? Все клиенты отключатся."><button class="danger">Остановить</button></form>
+    {{else}}
+      <form method="post" action="{{base}}server/start" class="inline"><button>Запустить</button></form>
+    {{end}}
+  </div>
+</section>
+
+<section class="card">
+  <h2>Настройки</h2>
+  {{template "serverfields" .}}
+</section>
+
+<section class="card">
+  <h2>Обновить маскировку</h2>
+  <p>Сгенерировать заново H1–H4, S1–S4, junk, ключ header protection и I-пакеты всех клиентов. Помогает, если параметры попали в чёрный список DPI. Ключи клиентов не меняются, но <b>каждый клиент должен заново импортировать конфиг</b>.</p>
+  <form method="post" action="{{base}}server/regenerate" data-confirm="Все клиенты потеряют связь, пока не импортируют новые конфиги. Продолжить?"><button class="danger">Сгенерировать заново</button></form>
+</section>
+{{end}}
+{{end}}

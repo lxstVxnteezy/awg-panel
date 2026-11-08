@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · AWG Panel</title>
+<link rel="stylesheet" href="{{base}}static/style.css">
+<script src="{{base}}static/app.js" defer></script>
+</head>
+<body data-base="{{base}}">
+<header class="top">
+  <a class="brand" href="{{base}}">AWG&nbsp;Panel</a>
+  {{if .Authed}}
+  <nav>
+    <a href="{{base}}">Клиенты</a>
+    <a href="{{base}}server">Сервер</a>
+    <a href="{{base}}account">Аккаунт</a>
+    <form method="post" action="{{base}}logout" class="inline"><button class="link">Выйти</button></form>
+  </nav>
+  {{end}}
+</header>
+<main>
+  {{with .Flash}}
+    {{if .OK}}<div class="msg ok">{{.OK}}</div>{{end}}
+    {{if .Err}}<div class="msg err">{{.Err}}</div>{{end}}
+    {{range .Warns}}<div class="msg warn">{{.}}</div>{{end}}
+  {{end}}
+  {{template "content" .}}
+</main>
+</body>
+</html>

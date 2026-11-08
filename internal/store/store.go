@@ -1,0 +1,398 @@
+// Package store keeps the panel state in SQLite.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"time"
+
+	"github.com/lxstVxnteezy/awg-panel/internal/gen"
+	_ "modernc.org/sqlite"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type Store struct {
+	db *sql.DB
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS admins (
+	id            INTEGER PRIMARY KEY,
+	username      TEXT NOT NULL UNIQUE,
+	password_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+	token_hash TEXT PRIMARY KEY,
+	admin_id   INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+	expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS clients (
+	id             INTEGER PRIMARY KEY,
+	name           TEXT NOT NULL UNIQUE,
+	private_key    TEXT NOT NULL,
+	public_key     TEXT NOT NULL UNIQUE,
+	psk            TEXT NOT NULL,
+	address        TEXT NOT NULL UNIQUE,
+	ipackets       TEXT NOT NULL DEFAULT '[]',
+	enabled        INTEGER NOT NULL DEFAULT 1,
+	created_at     INTEGER NOT NULL,
+	rx_total       INTEGER NOT NULL DEFAULT 0,
+	tx_total       INTEGER NOT NULL DEFAULT 0,
+	rx_last        INTEGER NOT NULL DEFAULT 0,
+	tx_last        INTEGER NOT NULL DEFAULT 0,
+	last_handshake INTEGER NOT NULL DEFAULT 0,
+	endpoint       TEXT NOT NULL DEFAULT ''
+);
+`
+
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // SQLite: one writer, keeps things simple
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init schema: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+// ---- admins and sessions ----
+
+type Admin struct {
+	ID           int64
+	Username     string
+	PasswordHash string
+}
+
+func (s *Store) AdminCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM admins`).Scan(&n)
+	return n, err
+}
+
+// UpsertAdmin creates the admin or replaces its password hash.
+func (s *Store) UpsertAdmin(ctx context.Context, username, hash string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO admins(username, password_hash) VALUES(?, ?)
+		ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash`, username, hash)
+	return err
+}
+
+func (s *Store) AdminByName(ctx context.Context, username string) (Admin, error) {
+	var a Admin
+	err := s.db.QueryRowContext(ctx, `SELECT id, username, password_hash FROM admins WHERE username = ?`, username).
+		Scan(&a.ID, &a.Username, &a.PasswordHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	return a, err
+}
+
+func (s *Store) AdminByID(ctx context.Context, id int64) (Admin, error) {
+	var a Admin
+	err := s.db.QueryRowContext(ctx, `SELECT id, username, password_hash FROM admins WHERE id = ?`, id).
+		Scan(&a.ID, &a.Username, &a.PasswordHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	return a, err
+}
+
+func hashToken(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
+}
+
+// NewSession returns a random session token; only its hash is stored.
+func (s *Store) NewSession(ctx context.Context, adminID int64, ttl time.Duration) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(b)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions(token_hash, admin_id, expires_at) VALUES(?, ?, ?)`,
+		hashToken(token), adminID, time.Now().Add(ttl).Unix())
+	return token, err
+}
+
+// SessionAdmin returns the admin of a valid session.
+func (s *Store) SessionAdmin(ctx context.Context, token string) (int64, error) {
+	var id, exp int64
+	err := s.db.QueryRowContext(ctx, `SELECT admin_id, expires_at FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &exp)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && time.Now().Unix() > exp) {
+		return 0, ErrNotFound
+	}
+	return id, err
+}
+
+func (s *Store) DeleteSession(ctx context.Context, token string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
+	return err
+}
+
+// DeleteAdminSessions logs an admin out everywhere (after a password change).
+func (s *Store) DeleteAdminSessions(ctx context.Context, adminID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE admin_id = ? OR expires_at < ?`, adminID, time.Now().Unix())
+	return err
+}
+
+// ---- server ----
+
+// Server is the VPN server configuration.
+type Server struct {
+	Interface      string          `json:"interface"`
+	Endpoint       string          `json:"endpoint"` // public host or IP clients connect to
+	ListenPort     int             `json:"listen_port"`
+	Subnet         string          `json:"subnet"` // e.g. 10.66.66.0/24, server takes the first address
+	DNS            string          `json:"dns"`
+	MTU            int             `json:"mtu"`
+	WAN            string          `json:"wan"` // "" = detect from the default route
+	SNI            string          `json:"sni"`
+	DisableCookies bool            `json:"disable_cookies"`
+	Keys           gen.KeyPair     `json:"keys"`
+	Obf            gen.Obfuscation `json:"obf"`
+}
+
+func (sv Server) Prefix() (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(sv.Subnet)
+	if err != nil {
+		return p, err
+	}
+	return p.Masked(), nil
+}
+
+func (sv Server) Address() (netip.Prefix, error) {
+	p, err := sv.Prefix()
+	if err != nil {
+		return p, err
+	}
+	return netip.PrefixFrom(p.Addr().Next(), p.Bits()), nil
+}
+
+func (s *Store) getSetting(ctx context.Context, key string, v any) error {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(raw), v)
+}
+
+func (s *Store) setSetting(ctx context.Context, key string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, string(raw))
+	return err
+}
+
+// Server returns ErrNotFound until the server has been set up.
+func (s *Store) Server(ctx context.Context) (Server, error) {
+	var sv Server
+	err := s.getSetting(ctx, "server", &sv)
+	return sv, err
+}
+
+func (s *Store) SaveServer(ctx context.Context, sv Server) error {
+	return s.setSetting(ctx, "server", sv)
+}
+
+// ---- clients ----
+
+type Client struct {
+	ID            int64
+	Name          string
+	Keys          gen.KeyPair
+	PSK           string
+	Address       netip.Addr
+	IPackets      []string
+	Enabled       bool
+	CreatedAt     time.Time
+	RxTotal       int64
+	TxTotal       int64
+	LastHandshake time.Time
+	Endpoint      string
+}
+
+const clientCols = `id, name, private_key, public_key, psk, address, ipackets, enabled, created_at,
+	rx_total, tx_total, last_handshake, endpoint`
+
+func scanClient(row interface{ Scan(...any) error }) (Client, error) {
+	var c Client
+	var addr, ipk string
+	var created, hs int64
+	err := row.Scan(&c.ID, &c.Name, &c.Keys.Private, &c.Keys.Public, &c.PSK, &addr, &ipk, &c.Enabled,
+		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint)
+	if err != nil {
+		return c, err
+	}
+	if c.Address, err = netip.ParseAddr(addr); err != nil {
+		return c, err
+	}
+	if err = json.Unmarshal([]byte(ipk), &c.IPackets); err != nil {
+		return c, err
+	}
+	c.CreatedAt = time.Unix(created, 0)
+	if hs > 0 {
+		c.LastHandshake = time.Unix(hs, 0)
+	}
+	return c, nil
+}
+
+func (s *Store) Clients(ctx context.Context) ([]Client, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+clientCols+` FROM clients ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Client
+	for rows.Next() {
+		c, err := scanClient(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Client(ctx context.Context, id int64) (Client, error) {
+	c, err := scanClient(s.db.QueryRowContext(ctx, `SELECT `+clientCols+` FROM clients WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+// NextAddress returns the first free client address in the subnet.
+func (s *Store) NextAddress(ctx context.Context, subnet netip.Prefix) (netip.Addr, error) {
+	used := map[netip.Addr]bool{}
+	clients, err := s.Clients(ctx)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, c := range clients {
+		used[c.Address] = true
+	}
+	server := subnet.Masked().Addr().Next()
+	for a := server.Next(); subnet.Contains(a); a = a.Next() {
+		if !subnet.Contains(a.Next()) {
+			break // broadcast address
+		}
+		if !used[a] {
+			return a, nil
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("subnet %s is full", subnet)
+}
+
+func (s *Store) AddClient(ctx context.Context, c Client) (int64, error) {
+	ipk, err := json.Marshal(c.IPackets)
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO clients(name, private_key, public_key, psk, address, ipackets, enabled, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, c.Name, c.Keys.Private, c.Keys.Public, c.PSK, c.Address.String(), string(ipk), c.Enabled, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) SetClientEnabled(ctx context.Context, id int64, enabled bool) error {
+	return s.exec1(ctx, `UPDATE clients SET enabled = ? WHERE id = ?`, enabled, id)
+}
+
+func (s *Store) SetClientIPackets(ctx context.Context, id int64, ipackets []string) error {
+	ipk, err := json.Marshal(ipackets)
+	if err != nil {
+		return err
+	}
+	return s.exec1(ctx, `UPDATE clients SET ipackets = ? WHERE id = ?`, string(ipk), id)
+}
+
+func (s *Store) DeleteClient(ctx context.Context, id int64) error {
+	return s.exec1(ctx, `DELETE FROM clients WHERE id = ?`, id)
+}
+
+func (s *Store) exec1(ctx context.Context, q string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// PeerStat is one peer of `awg show <if> dump`.
+type PeerStat struct {
+	PublicKey     string
+	Endpoint      string
+	LastHandshake time.Time
+	Rx, Tx        int64
+}
+
+// UpdateStats folds interface counters into the clients' totals. The core
+// resets its counters when the interface restarts; a counter smaller than
+// the last one seen is treated as a restart.
+func (s *Store) UpdateStats(ctx context.Context, stats []PeerStat) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, st := range stats {
+		var rxLast, txLast int64
+		err := tx.QueryRowContext(ctx, `SELECT rx_last, tx_last FROM clients WHERE public_key = ?`, st.PublicKey).Scan(&rxLast, &txLast)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // not ours
+		}
+		if err != nil {
+			return err
+		}
+		drx, dtx := st.Rx-rxLast, st.Tx-txLast
+		if drx < 0 || dtx < 0 { // interface restarted
+			drx, dtx = st.Rx, st.Tx
+		}
+		var hs int64
+		if !st.LastHandshake.IsZero() {
+			hs = st.LastHandshake.Unix()
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE clients SET rx_total = rx_total + ?, tx_total = tx_total + ?,
+			rx_last = ?, tx_last = ?, last_handshake = MAX(last_handshake, ?),
+			endpoint = CASE WHEN ? != '' THEN ? ELSE endpoint END
+			WHERE public_key = ?`, drx, dtx, st.Rx, st.Tx, hs, st.Endpoint, st.Endpoint, st.PublicKey); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ResetCounterBaseline forgets the last seen counters, e.g. after the
+// interface was brought up again by the panel.
+func (s *Store) ResetCounterBaseline(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE clients SET rx_last = 0, tx_last = 0`)
+	return err
+}

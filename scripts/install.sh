@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# awg-panel installer for Ubuntu 22.04/24.04 and Debian 12.
+#
+#   sudo bash install.sh [--core kernel|go|go-fork] [--panel-binary PATH]
+#                        [--panel-port N] [--no-panel]
+#
+# Cores:
+#   kernel   official amneziawg kernel module (DKMS, from the Amnezia PPA)
+#   go       official userspace amneziawg-go, built from source
+#   go-fork  lxstVxnteezy/amneziawg-go fork (fixes, client port rotation)
+#
+# amneziawg-tools (awg, awg-quick) are always built from source: distro and
+# PPA packages lag behind the protocol.
+set -euo pipefail
+
+CORE=go-fork
+PANEL_BINARY=""
+PANEL_PORT=""
+INSTALL_PANEL=1
+TOOLS_REPO=https://github.com/amnezia-vpn/amneziawg-tools
+GO_REPO_OFFICIAL=https://github.com/amnezia-vpn/amneziawg-go
+GO_REPO_FORK=https://github.com/lxstVxnteezy/amneziawg-go
+PANEL_RELEASE=https://github.com/lxstVxnteezy/awg-panel/releases/latest/download
+SRC=/usr/local/src/awg-panel-build
+
+log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--core) CORE="$2"; shift 2 ;;
+	--panel-binary) PANEL_BINARY="$2"; shift 2 ;;
+	--panel-port) PANEL_PORT="$2"; shift 2 ;;
+	--no-panel) INSTALL_PANEL=0; shift ;;
+	-h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+	*) die "unknown option $1" ;;
+	esac
+done
+
+case "$CORE" in kernel|go|go-fork) ;; *) die "--core must be kernel, go or go-fork" ;; esac
+[ "$(id -u)" -eq 0 ] || die "run as root"
+. /etc/os-release
+case "$ID" in ubuntu|debian) ;; *) die "unsupported OS $ID: Ubuntu or Debian only" ;; esac
+
+case "$(uname -m)" in
+x86_64) ARCH=amd64 ;;
+aarch64) ARCH=arm64 ;;
+*) die "unsupported architecture $(uname -m)" ;;
+esac
+
+export DEBIAN_FRONTEND=noninteractive
+HAVE_SYSTEMD=0
+[ -d /run/systemd/system ] && HAVE_SYSTEMD=1
+
+install_packages() {
+	log "Installing packages"
+	apt-get update -qq
+	apt-get install -y -qq curl git ca-certificates build-essential iptables iproute2 jq >/dev/null
+}
+
+install_go() {
+	if command -v go >/dev/null && go version | grep -qE 'go1\.(2[5-9]|[3-9][0-9])'; then
+		return
+	fi
+	log "Installing Go"
+	local meta ver file sum
+	meta=$(curl -fsSL 'https://go.dev/dl/?mode=json')
+	ver=$(echo "$meta" | jq -r '.[0].version')
+	file=$(echo "$meta" | jq -r --arg a "$ARCH" '.[0].files[] | select(.os=="linux" and .arch==$a and .kind=="archive") | .filename')
+	sum=$(echo "$meta" | jq -r --arg a "$ARCH" '.[0].files[] | select(.os=="linux" and .arch==$a and .kind=="archive") | .sha256')
+	[ -n "$file" ] || die "no Go archive for $ARCH"
+	curl -fsSL "https://go.dev/dl/$file" -o "/tmp/$file"
+	echo "$sum  /tmp/$file" | sha256sum -c - >/dev/null || die "Go archive checksum mismatch"
+	rm -rf /usr/local/go
+	tar -C /usr/local -xzf "/tmp/$file"
+	rm -f "/tmp/$file"
+	log "Go $ver installed"
+}
+
+fetch() { # repo dir
+	if [ -d "$2/.git" ]; then
+		git -C "$2" fetch -q --depth 1 origin HEAD && git -C "$2" reset -q --hard FETCH_HEAD
+	else
+		git clone -q --depth 1 "$1" "$2"
+	fi
+}
+
+install_tools() {
+	log "Building amneziawg-tools"
+	mkdir -p "$SRC"
+	fetch "$TOOLS_REPO" "$SRC/amneziawg-tools"
+	make -s -C "$SRC/amneziawg-tools/src" >/dev/null
+	make -s -C "$SRC/amneziawg-tools/src" install WITH_WGQUICK=yes WITH_SYSTEMDUNITS=yes WITH_BASHCOMPLETION=yes >/dev/null
+	awg --version
+}
+
+install_kernel_core() {
+	log "Installing the amneziawg kernel module (DKMS)"
+	apt-get install -y -qq software-properties-common python3-launchpadlib gnupg2 "linux-headers-$(uname -r)" dkms >/dev/null ||
+		die "kernel headers for $(uname -r) are not available; upgrade the kernel and reboot, or use --core go-fork"
+	if [ "$ID" = ubuntu ]; then
+		add-apt-repository -y ppa:amnezia/ppa >/dev/null
+	else
+		install -d -m 0755 /etc/apt/keyrings
+		curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x57290828' | gpg --dearmor -o /etc/apt/keyrings/amnezia-ppa.gpg
+		cat >/etc/apt/sources.list.d/amnezia-ppa.list <<-EOF
+		deb [signed-by=/etc/apt/keyrings/amnezia-ppa.gpg] https://ppa.launchpadcontent.net/amnezia/ppa/ubuntu focal main
+		EOF
+	fi
+	apt-get update -qq
+	apt-get install -y -qq amneziawg >/dev/null
+	modprobe amneziawg
+	echo amneziawg >/etc/modules-load.d/amneziawg.conf
+	rm -f /etc/systemd/system/awg-quick@.service.d/userspace.conf
+}
+
+install_go_core() {
+	local repo=$1 name=$2
+	install_go
+	log "Building $name"
+	fetch "$repo" "$SRC/$name"
+	(cd "$SRC/$name" && PATH=/usr/local/go/bin:$PATH CGO_ENABLED=0 go build -trimpath -o /usr/local/bin/amneziawg-go .)
+	# awg-quick tries the kernel module first; make it use userspace
+	install -d /etc/systemd/system/awg-quick@.service.d
+	cat >/etc/systemd/system/awg-quick@.service.d/userspace.conf <<-EOF
+	[Service]
+	Environment=WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go
+	EOF
+	if [ -d /sys/module/amneziawg ]; then
+		warn "the amneziawg kernel module is loaded: awg-quick will prefer it over amneziawg-go"
+		warn "remove it (apt purge amneziawg; rmmod amneziawg) to use the userspace core"
+	fi
+}
+
+install_panel() {
+	log "Installing awg-panel"
+	if [ -n "$PANEL_BINARY" ]; then
+		install -m 0755 "$PANEL_BINARY" /usr/local/bin/awg-panel
+	else
+		curl -fsSL "$PANEL_RELEASE/awg-panel-linux-$ARCH" -o /tmp/awg-panel ||
+			die "cannot download awg-panel (private repository?). Copy the binary to the server and pass --panel-binary PATH"
+		install -m 0755 /tmp/awg-panel /usr/local/bin/awg-panel
+		rm -f /tmp/awg-panel
+	fi
+
+	if [ ! -f /etc/awg-panel/panel.json ]; then
+		local args=()
+		[ -n "$PANEL_PORT" ] && args+=(-listen ":$PANEL_PORT")
+		CREDS=$(/usr/local/bin/awg-panel init -config /etc/awg-panel/panel.json "${args[@]}")
+	else
+		warn "/etc/awg-panel/panel.json exists, keeping it (reset the password with: awg-panel passwd)"
+	fi
+
+	cat >/etc/systemd/system/awg-panel.service <<-'EOF'
+	[Unit]
+	Description=AmneziaWG web panel
+	After=network-online.target
+	Wants=network-online.target
+
+	[Service]
+	ExecStart=/usr/local/bin/awg-panel serve -config /etc/awg-panel/panel.json
+	Restart=on-failure
+	RestartSec=3
+	# userspace core for awg-quick runs started by the panel without systemd
+	EnvironmentFile=-/etc/default/awg-panel
+	NoNewPrivileges=true
+	PrivateTmp=true
+	ProtectHome=true
+	ProtectSystem=full
+	ReadWritePaths=/etc/amnezia /var/lib/awg-panel
+
+	[Install]
+	WantedBy=multi-user.target
+	EOF
+	install -d -m 0700 /etc/amnezia/amneziawg
+	# for `awg-panel serve` started by hand (no systemd): pick the core
+	if [ -x /usr/local/bin/amneziawg-go ] && [ "$CORE" != kernel ]; then
+		echo "WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go" >/etc/default/awg-panel
+	else
+		: >/etc/default/awg-panel
+	fi
+	if [ "$HAVE_SYSTEMD" = 1 ]; then
+		systemctl daemon-reload
+		systemctl enable --now awg-panel >/dev/null
+	else
+		warn "no systemd: start the panel with: set -a; . /etc/default/awg-panel; awg-panel serve"
+	fi
+}
+
+open_firewall() {
+	if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
+		local port
+		port=$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://')
+		ufw allow "$port/tcp" >/dev/null
+		warn "ufw: opened panel port $port/tcp. Open the VPN UDP port too once you choose it: ufw allow <port>/udp"
+	fi
+}
+
+install_packages
+install_tools
+case "$CORE" in
+kernel) install_kernel_core ;;
+go) install_go_core "$GO_REPO_OFFICIAL" amneziawg-go ;;
+go-fork) install_go_core "$GO_REPO_FORK" amneziawg-go-fork ;;
+esac
+[ "$HAVE_SYSTEMD" = 1 ] && systemctl daemon-reload
+
+if [ "$INSTALL_PANEL" = 1 ]; then
+	CREDS=""
+	install_panel
+	open_firewall
+	IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
+	echo
+	log "Done. Core: $CORE"
+	if [ -n "$CREDS" ]; then
+		echo "$CREDS" | sed "s/<server-ip>/${IP:-<server-ip>}/"
+	fi
+	echo
+	echo "The panel speaks plain HTTP. Prefer an SSH tunnel:"
+	echo "  ssh -L 8443:127.0.0.1:$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://') root@${IP:-server}"
+fi

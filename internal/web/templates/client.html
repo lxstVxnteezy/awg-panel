@@ -1,0 +1,35 @@
+{{define "content"}}
+{{with .Data}}
+<section class="card">
+  <p><a href="{{base}}">← Клиенты</a></p>
+  <h1>{{.Client.Name}} {{if not .Client.Enabled}}<span class="tag">отключён</span>{{end}}</h1>
+  <p class="muted">Адрес {{.Client.Address}} · создан {{.Client.CreatedAt.Format "2006-01-02"}} ·
+    получено {{bytes .Client.RxTotal}} · отправлено {{bytes .Client.TxTotal}} · хендшейк {{ago .Client.LastHandshake}}</p>
+  <div class="actions">
+    <a class="btn" href="{{base}}clients/{{.Client.ID}}/config">Скачать .conf</a>
+    <form method="post" action="{{base}}clients/{{.Client.ID}}/{{if .Client.Enabled}}disable{{else}}enable{{end}}" class="inline">
+      <button>{{if .Client.Enabled}}Отключить{{else}}Включить{{end}}</button>
+    </form>
+    <form method="post" action="{{base}}clients/{{.Client.ID}}/delete" class="inline" data-confirm="Удалить клиента {{.Client.Name}}? Его конфиг перестанет работать.">
+      <button class="danger">Удалить</button>
+    </form>
+  </div>
+</section>
+
+<section class="card">
+  <h2>QR-код</h2>
+  {{if .QR}}
+    <img class="qr" src="{{base}}clients/{{.Client.ID}}/qr.png" alt="QR-код конфига">
+  {{else}}
+    <p class="muted">{{.QRError}}</p>
+  {{end}}
+</section>
+
+<section class="card">
+  <h2>Конфиг</h2>
+  <p class="muted">Содержит приватный ключ клиента. Передавайте его только владельцу.</p>
+  <textarea class="config" readonly rows="16">{{.Config}}</textarea>
+  <button type="button" data-copy=".config">Скопировать</button>
+</section>
+{{end}}
+{{end}}

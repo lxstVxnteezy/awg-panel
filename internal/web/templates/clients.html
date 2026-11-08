@@ -1,0 +1,47 @@
+{{define "content"}}
+{{with .Data}}
+<section class="card">
+  <div class="status">
+    <span class="dot {{if .Up}}on{{end}}"></span>
+    {{.Server.Interface}} {{if .Up}}работает{{else}}<b>остановлен</b> — <a href="{{base}}server">запустить</a>{{end}}
+    · {{.Server.Endpoint}}:{{.Server.ListenPort}} · AWG {{.Server.Obf.Level}} · {{.Core}}
+  </div>
+</section>
+
+<section class="card">
+  <h1>Клиенты</h1>
+  <form method="post" action="{{base}}clients" class="row">
+    <input name="name" placeholder="Имя клиента, например phone" maxlength="64" required>
+    <button>Добавить</button>
+  </form>
+
+  {{if .Clients}}
+  <table class="clients">
+    <thead><tr><th></th><th>Имя</th><th>Адрес</th><th>Получено</th><th>Отправлено</th><th>Хендшейк</th><th>Откуда</th><th></th></tr></thead>
+    <tbody>
+    {{range .Clients}}
+      <tr data-id="{{.ID}}" class="{{if not .Enabled}}disabled{{end}}">
+        <td><span class="dot {{if online .}}on{{end}}" data-f="online"></span></td>
+        <td><a href="{{base}}clients/{{.ID}}">{{.Name}}</a>{{if not .Enabled}} <span class="tag">отключён</span>{{end}}</td>
+        <td><code>{{.Address}}</code></td>
+        <td data-f="rx">{{bytes .RxTotal}}</td>
+        <td data-f="tx">{{bytes .TxTotal}}</td>
+        <td data-f="last_handshake">{{ago .LastHandshake}}</td>
+        <td data-f="endpoint" class="muted">{{.Endpoint}}</td>
+        <td class="nowrap">
+          <a class="btn small" href="{{base}}clients/{{.ID}}/config">.conf</a>
+          <form method="post" action="{{base}}clients/{{.ID}}/{{if .Enabled}}disable{{else}}enable{{end}}" class="inline">
+            <input type="hidden" name="back" value="list">
+            <button class="small">{{if .Enabled}}Откл.{{else}}Вкл.{{end}}</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+    <p class="muted">Клиентов пока нет.</p>
+  {{end}}
+</section>
+{{end}}
+{{end}}

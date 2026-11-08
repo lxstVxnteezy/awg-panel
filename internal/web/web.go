@@ -1,0 +1,773 @@
+// Package web serves the panel UI: server-rendered pages, plain HTML forms
+// and a few lines of JavaScript for live stats.
+package web
+
+import (
+	"context"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lxstVxnteezy/awg-panel/internal/gen"
+	"github.com/lxstVxnteezy/awg-panel/internal/panel"
+	"github.com/lxstVxnteezy/awg-panel/internal/store"
+	qrcode "github.com/skip2/go-qrcode"
+	"golang.org/x/crypto/bcrypt"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
+
+const (
+	sessionCookie = "awgp_session"
+	flashCookie   = "awgp_flash"
+	sessionTTL    = 12 * time.Hour
+)
+
+type Server struct {
+	p       *panel.Panel
+	base    string // always starts and ends with "/"
+	secure  bool   // served over TLS: Secure cookies
+	pages   map[string]*template.Template
+	limiter *loginLimiter
+	now     func() time.Time
+}
+
+// New builds the UI. basePath is the secret path the panel lives under.
+func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
+	base := "/" + strings.Trim(basePath, "/") + "/"
+	if base == "//" {
+		base = "/"
+	}
+	s := &Server{p: p, base: base, secure: secure, pages: map[string]*template.Template{},
+		limiter: newLoginLimiter(), now: time.Now}
+	funcs := template.FuncMap{
+		"base":  func() string { return s.base },
+		"bytes": humanBytes,
+		"ago":   func(t time.Time) string { return ago(s.now(), t) },
+		"online": func(c store.Client) bool {
+			return panel.Online(c, s.now())
+		},
+	}
+	for _, page := range []string{"login", "setup", "clients", "client", "server", "account"} {
+		t, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
+		if err != nil {
+			return nil, fmt.Errorf("template %s: %w", page, err)
+		}
+		s.pages[page] = t
+	}
+	return s, nil
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	b := s.base
+	static, _ := fs.Sub(staticFS, "static")
+	mux.Handle("GET "+b+"static/", http.StripPrefix(b+"static/", http.FileServerFS(static)))
+
+	mux.HandleFunc("GET "+b+"login", s.loginPage)
+	mux.HandleFunc("POST "+b+"login", s.login)
+	mux.HandleFunc("POST "+b+"logout", s.auth(s.logout))
+
+	mux.HandleFunc("GET "+b+"{$}", s.auth(s.clientsPage))
+	mux.HandleFunc("GET "+b+"setup", s.auth(s.setupPage))
+	mux.HandleFunc("POST "+b+"setup", s.auth(s.setup))
+	mux.HandleFunc("POST "+b+"clients", s.auth(s.addClient))
+	mux.HandleFunc("GET "+b+"clients/{id}", s.auth(s.clientPage))
+	mux.HandleFunc("GET "+b+"clients/{id}/config", s.auth(s.clientConfig))
+	mux.HandleFunc("GET "+b+"clients/{id}/qr.png", s.auth(s.clientQR))
+	mux.HandleFunc("POST "+b+"clients/{id}/{action}", s.auth(s.clientAction))
+	mux.HandleFunc("GET "+b+"server", s.auth(s.serverPage))
+	mux.HandleFunc("POST "+b+"server", s.auth(s.updateServer))
+	mux.HandleFunc("POST "+b+"server/{action}", s.auth(s.serverAction))
+	mux.HandleFunc("GET "+b+"account", s.auth(s.accountPage))
+	mux.HandleFunc("POST "+b+"account", s.auth(s.changePassword))
+	mux.HandleFunc("GET "+b+"api/clients", s.auth(s.apiClients))
+
+	return securityHeaders(s.sameOrigin(mux))
+}
+
+// ---- middleware ----
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		// same-origin, not no-referrer: with no-referrer browsers send
+		// "Origin: null" on form posts and sameOrigin could not check them
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOrigin rejects cross-site POSTs (CSRF). Session cookies are also
+// SameSite=Strict; this is the second layer. Browsers send Sec-Fetch-Site
+// themselves; Origin/Referer are the fallback for older ones and tools.
+func (s *Server) sameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+				if site != "same-origin" {
+					http.Error(w, "cross-origin request rejected", http.StatusForbidden)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			src := r.Header.Get("Origin")
+			if src == "" || src == "null" {
+				src = r.Header.Get("Referer")
+			}
+			u, err := url.Parse(src)
+			if src == "" || err != nil || u.Host != r.Host {
+				http.Error(w, "cross-origin request rejected", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type ctxKey struct{}
+
+func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(sessionCookie)
+		if err == nil {
+			if id, err := s.p.Store.SessionAdmin(r.Context(), c.Value); err == nil {
+				next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
+				return
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, s.base+"api/") {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		http.Redirect(w, r, s.base+"login", http.StatusSeeOther)
+	}
+}
+
+func adminID(r *http.Request) int64 { id, _ := r.Context().Value(ctxKey{}).(int64); return id }
+
+// ---- flash messages ----
+
+type flash struct {
+	OK    string   `json:"ok,omitempty"`
+	Err   string   `json:"err,omitempty"`
+	Warns []string `json:"warns,omitempty"`
+}
+
+func (s *Server) setFlash(w http.ResponseWriter, f flash) {
+	b, _ := json.Marshal(f)
+	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: base64.RawURLEncoding.EncodeToString(b), Path: s.base,
+		HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode, MaxAge: 60})
+}
+
+func (s *Server) takeFlash(w http.ResponseWriter, r *http.Request) flash {
+	var f flash
+	c, err := r.Cookie(flashCookie)
+	if err != nil {
+		return f
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(c.Value); err == nil {
+		json.Unmarshal(b, &f)
+	}
+	http.SetCookie(w, &http.Cookie{Name: flashCookie, Path: s.base, MaxAge: -1, HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode})
+	return f
+}
+
+func (s *Server) redirect(w http.ResponseWriter, r *http.Request, path string, f flash) {
+	if f.OK != "" || f.Err != "" || len(f.Warns) > 0 {
+		s.setFlash(w, f)
+	}
+	http.Redirect(w, r, s.base+strings.TrimPrefix(path, "/"), http.StatusSeeOther)
+}
+
+func warnStrings(ws []panel.Warning) []string {
+	out := make([]string, len(ws))
+	for i, w := range ws {
+		out[i] = string(w)
+	}
+	return out
+}
+
+// ---- rendering ----
+
+type pageData struct {
+	Title  string
+	Flash  flash
+	Authed bool
+	Data   any
+}
+
+func (s *Server) render(w http.ResponseWriter, r *http.Request, page, title string, authed bool, data any) {
+	pd := pageData{Title: title, Flash: s.takeFlash(w, r), Authed: authed, Data: data}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.pages[page].Execute(w, pd); err != nil {
+		log.Printf("render %s: %v", page, err)
+	}
+}
+
+// ---- login ----
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, "login", "Вход", false, nil)
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if wait := s.limiter.blocked(ip, s.now()); wait > 0 {
+		s.redirect(w, r, "login", flash{Err: fmt.Sprintf("Слишком много попыток. Подождите %s.", wait.Round(time.Second))})
+		return
+	}
+	user := r.PostFormValue("username")
+	pass := r.PostFormValue("password")
+	a, err := s.p.Store.AdminByName(r.Context(), user)
+	// compare even for unknown users so timing does not reveal them
+	hash := dummyHash()
+	if err == nil {
+		hash = []byte(a.PasswordHash)
+	}
+	if bcrypt.CompareHashAndPassword(hash, []byte(pass)) != nil || err != nil {
+		s.limiter.fail(ip, s.now())
+		s.redirect(w, r, "login", flash{Err: "Неверный логин или пароль."})
+		return
+	}
+	s.limiter.reset(ip)
+	token, err := s.p.Store.NewSession(r.Context(), a.ID, sessionTTL)
+	if err != nil {
+		http.Error(w, "session error", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: s.base, HttpOnly: true,
+		Secure: s.secure, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds())})
+	s.redirect(w, r, "", flash{})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		s.p.Store.DeleteSession(r.Context(), c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: s.base, MaxAge: -1, HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode})
+	s.redirect(w, r, "login", flash{})
+}
+
+// dummyHash is compared against for unknown users, at the same cost as a
+// real hash.
+var dummyHash = sync.OnceValue(func() []byte {
+	h, _ := bcrypt.GenerateFromPassword([]byte("awg-panel unknown user"), 12)
+	return h
+})
+
+// loginLimiter blocks an IP after repeated failures, doubling the wait.
+type loginLimiter struct {
+	mu sync.Mutex
+	m  map[string]*limitEntry
+}
+
+type limitEntry struct {
+	fails int
+	until time.Time
+}
+
+func newLoginLimiter() *loginLimiter { return &loginLimiter{m: map[string]*limitEntry{}} }
+
+func (l *loginLimiter) blocked(ip string, now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e := l.m[ip]; e != nil && now.Before(e.until) {
+		return e.until.Sub(now)
+	}
+	return 0
+}
+
+func (l *loginLimiter) fail(ip string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.m) > 10000 { // bound memory under a distributed attack
+		l.m = map[string]*limitEntry{}
+	}
+	e := l.m[ip]
+	if e == nil {
+		e = &limitEntry{}
+		l.m[ip] = e
+	}
+	e.fails++
+	if e.fails >= 5 {
+		wait := time.Minute << min(e.fails-5, 6) // 1 min .. ~1 hour
+		e.until = now.Add(wait)
+	}
+}
+
+func (l *loginLimiter) reset(ip string) {
+	l.mu.Lock()
+	delete(l.m, ip)
+	l.mu.Unlock()
+}
+
+// ---- setup and server ----
+
+type serverForm struct {
+	Interface      string
+	Endpoint       string
+	ListenPort     int
+	Subnet         string
+	DNS            string
+	MTU            int
+	WAN            string
+	SNI            string
+	Level          string
+	DisableCookies bool
+}
+
+type levelOption struct {
+	Value, Text string
+}
+
+func levelOptions() []levelOption {
+	var out []levelOption
+	for _, l := range gen.Levels {
+		out = append(out, levelOption{string(l), l.Describe()})
+	}
+	return out
+}
+
+type serverPageData struct {
+	Form     serverForm
+	Levels   []levelOption
+	Core     string
+	Tools    string
+	Up       bool
+	SetUp    bool
+	PubKey   string
+	Suggest  string // suggested level for the detected core
+	ConfPath string
+}
+
+func (s *Server) coreData(ctx context.Context, d *serverPageData) {
+	info := s.p.Core.Detect(ctx)
+	d.Core = info.Kind()
+	d.Tools = info.Tools
+	d.Up = s.p.Core.IsUp(ctx)
+	switch {
+	case info.KernelModule:
+		d.Suggest = "Модуль ядра: свежие версии поддерживают 3.1. Если интерфейс не принимает конфиг, понизьте уровень."
+	case info.Userspace != "":
+		d.Suggest = "amneziawg-go поддерживает уровень 3.1."
+	default:
+		d.Suggest = "Ядро AmneziaWG не найдено. Установите его установщиком панели."
+	}
+}
+
+func (s *Server) setupPage(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.p.Store.Server(r.Context()); err == nil {
+		s.redirect(w, r, "server", flash{})
+		return
+	}
+	d := serverPageData{Levels: levelOptions(), Form: serverForm{
+		Interface: "awg0", Endpoint: guessEndpoint(r), ListenPort: 443, Subnet: "10.66.66.0/24",
+		DNS: "1.1.1.1, 1.0.0.1", MTU: 1280, Level: string(gen.Level31),
+	}}
+	s.coreData(r.Context(), &d)
+	s.render(w, r, "setup", "Настройка сервера", true, d)
+}
+
+// guessEndpoint offers the host the admin used to reach the panel.
+func guessEndpoint(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	if host == "localhost" || strings.HasPrefix(host, "127.") || host == "::1" {
+		return ""
+	}
+	return host
+}
+
+func parseServerForm(r *http.Request) panel.SetupInput {
+	atoi := func(k string) int { n, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue(k))); return n }
+	return panel.SetupInput{
+		Interface:      strings.TrimSpace(r.PostFormValue("interface")),
+		Endpoint:       r.PostFormValue("endpoint"),
+		ListenPort:     atoi("listen_port"),
+		Subnet:         r.PostFormValue("subnet"),
+		DNS:            strings.TrimSpace(r.PostFormValue("dns")),
+		MTU:            atoi("mtu"),
+		WAN:            r.PostFormValue("wan"),
+		SNI:            r.PostFormValue("sni"),
+		Level:          gen.Level(r.PostFormValue("level")),
+		DisableCookies: r.PostFormValue("disable_cookies") == "on",
+	}
+}
+
+func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.p.Store.Server(r.Context()); err == nil {
+		s.redirect(w, r, "server", flash{Err: "Сервер уже настроен."})
+		return
+	}
+	warns, err := s.p.Setup(r.Context(), parseServerForm(r))
+	if err != nil {
+		if _, serr := s.p.Store.Server(r.Context()); serr == nil {
+			// saved, but the interface did not come up
+			s.redirect(w, r, "server", flash{Err: "Сервер сохранён, но интерфейс не поднялся: " + err.Error(), Warns: warnStrings(warns)})
+			return
+		}
+		s.redirect(w, r, "setup", flash{Err: err.Error()})
+		return
+	}
+	s.redirect(w, r, "", flash{OK: "Сервер настроен и запущен. Добавьте первого клиента.", Warns: warnStrings(warns)})
+}
+
+func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
+	sv, err := s.p.Store.Server(r.Context())
+	if errors.Is(err, store.ErrNotFound) {
+		s.redirect(w, r, "setup", flash{})
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	d := serverPageData{SetUp: true, Levels: levelOptions(), PubKey: sv.Keys.Public, Form: serverForm{
+		Interface: sv.Interface, Endpoint: sv.Endpoint, ListenPort: sv.ListenPort, Subnet: sv.Subnet,
+		DNS: sv.DNS, MTU: sv.MTU, WAN: sv.WAN, SNI: sv.SNI, Level: string(sv.Obf.Level), DisableCookies: sv.DisableCookies,
+	}}
+	s.coreData(r.Context(), &d)
+	s.render(w, r, "server", "Сервер", true, d)
+}
+
+func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
+	warns, changed, err := s.p.UpdateServer(r.Context(), parseServerForm(r))
+	if err != nil {
+		s.redirect(w, r, "server", flash{Err: err.Error(), Warns: warnStrings(warns)})
+		return
+	}
+	msg := "Настройки сохранены."
+	if changed {
+		msg += " Клиентам нужно заново импортировать конфиги."
+	}
+	s.redirect(w, r, "server", flash{OK: msg, Warns: warnStrings(warns)})
+}
+
+func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var err error
+	var ok string
+	switch r.PathValue("action") {
+	case "start":
+		err, ok = s.p.Start(ctx), "Интерфейс запущен."
+	case "stop":
+		err, ok = s.p.Stop(ctx), "Интерфейс остановлен."
+	case "restart":
+		err, ok = s.p.Restart(ctx), "Интерфейс перезапущен."
+	case "regenerate":
+		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.redirect(w, r, "server", flash{Err: err.Error()})
+		return
+	}
+	s.redirect(w, r, "server", flash{OK: ok})
+}
+
+// ---- clients ----
+
+type clientsPageData struct {
+	Server  store.Server
+	Clients []store.Client
+	Up      bool
+	Core    string
+}
+
+func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
+	sv, err := s.p.Store.Server(r.Context())
+	if errors.Is(err, store.ErrNotFound) {
+		s.redirect(w, r, "setup", flash{})
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	clients, err := s.p.Store.Clients(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, "clients", "Клиенты", true, clientsPageData{
+		Server: sv, Clients: clients, Up: s.p.Core.IsUp(r.Context()), Core: s.p.Core.Detect(r.Context()).Kind(),
+	})
+}
+
+func (s *Server) addClient(w http.ResponseWriter, r *http.Request) {
+	id, err := s.p.AddClient(r.Context(), r.PostFormValue("name"))
+	if err != nil {
+		if id != 0 {
+			s.redirect(w, r, fmt.Sprintf("clients/%d", id), flash{Err: "Клиент создан, но не применён к интерфейсу: " + err.Error()})
+			return
+		}
+		s.redirect(w, r, "", flash{Err: err.Error()})
+		return
+	}
+	s.redirect(w, r, fmt.Sprintf("clients/%d", id), flash{OK: "Клиент создан."})
+}
+
+func pathID(r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id, err == nil && id > 0
+}
+
+type clientPageData struct {
+	Client  store.Client
+	Config  string
+	QR      bool
+	QRError string
+}
+
+// maxQRBytes is what a QR code can carry at the lowest error correction.
+const maxQRBytes = 2900
+
+func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	c, conf, err := s.p.ClientConfig(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	d := clientPageData{Client: c, Config: conf, QR: len(conf) <= maxQRBytes}
+	if !d.QR {
+		d.QRError = fmt.Sprintf("Конфиг (%d байт) не помещается в QR-код: его ограничение около %d байт, а I-пакеты занимают ~2,5 КБ каждый. Скачайте файл и импортируйте его в приложение.", len(conf), maxQRBytes)
+	}
+	s.render(w, r, "client", c.Name, true, d)
+}
+
+// safeFilename keeps what client apps accept as a tunnel name.
+func safeFilename(name string) string {
+	var b strings.Builder
+	for _, c := range name {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
+			b.WriteRune(c)
+		}
+		if b.Len() >= 15 { // Linux interface names
+			break
+		}
+	}
+	if b.Len() == 0 {
+		return "awg"
+	}
+	return b.String()
+}
+
+func (s *Server) clientConfig(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	c, conf, err := s.p.ClientConfig(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.conf"`, safeFilename(c.Name)))
+	w.Write([]byte(conf))
+}
+
+func (s *Server) clientQR(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	_, conf, err := s.p.ClientConfig(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	png, err := qrcode.Encode(conf, qrcode.Low, 640)
+	if err != nil {
+		http.Error(w, "config too large for a QR code", http.StatusUnprocessableEntity)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Write(png)
+}
+
+func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	back := fmt.Sprintf("clients/%d", id)
+	var err error
+	var msg string
+	switch r.PathValue("action") {
+	case "enable":
+		err, msg = s.p.SetClientEnabled(ctx, id, true), "Клиент включён."
+	case "disable":
+		err, msg = s.p.SetClientEnabled(ctx, id, false), "Клиент отключён."
+	case "delete":
+		err, msg, back = s.p.DeleteClient(ctx, id), "Клиент удалён.", ""
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.redirect(w, r, back, flash{Err: err.Error()})
+		return
+	}
+	if r.PostFormValue("back") == "list" {
+		back = ""
+	}
+	s.redirect(w, r, back, flash{OK: msg})
+}
+
+type apiClient struct {
+	ID            int64  `json:"id"`
+	Online        bool   `json:"online"`
+	Rx            string `json:"rx"`
+	Tx            string `json:"tx"`
+	LastHandshake string `json:"last_handshake"`
+	Endpoint      string `json:"endpoint"`
+}
+
+func (s *Server) apiClients(w http.ResponseWriter, r *http.Request) {
+	clients, err := s.p.Store.Clients(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	now := s.now()
+	out := make([]apiClient, 0, len(clients))
+	for _, c := range clients {
+		out = append(out, apiClient{ID: c.ID, Online: panel.Online(c, now), Rx: humanBytes(c.RxTotal),
+			Tx: humanBytes(c.TxTotal), LastHandshake: ago(now, c.LastHandshake), Endpoint: c.Endpoint})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
+}
+
+// ---- account ----
+
+func (s *Server) accountPage(w http.ResponseWriter, r *http.Request) {
+	a, err := s.p.Store.AdminByID(r.Context(), adminID(r))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, "account", "Аккаунт", true, a.Username)
+}
+
+// MinPasswordLen is enforced for new passwords.
+const MinPasswordLen = 12
+
+// HashPassword hashes a password for storage.
+func HashPassword(pw string) (string, error) {
+	if len(pw) < MinPasswordLen {
+		return "", fmt.Errorf("пароль должен быть не короче %d символов", MinPasswordLen)
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), 12)
+	return string(h), err
+}
+
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	a, err := s.p.Store.AdminByID(ctx, adminID(r))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(a.PasswordHash), []byte(r.PostFormValue("current"))) != nil {
+		s.redirect(w, r, "account", flash{Err: "Текущий пароль неверен."})
+		return
+	}
+	newPw := r.PostFormValue("new")
+	if newPw != r.PostFormValue("confirm") {
+		s.redirect(w, r, "account", flash{Err: "Новые пароли не совпадают."})
+		return
+	}
+	hash, err := HashPassword(newPw)
+	if err != nil {
+		s.redirect(w, r, "account", flash{Err: err.Error()})
+		return
+	}
+	if err := s.p.Store.UpsertAdmin(ctx, a.Username, hash); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// log out every other session
+	s.p.Store.DeleteAdminSessions(ctx, a.ID)
+	s.redirect(w, r, "login", flash{OK: "Пароль изменён. Войдите заново."})
+}
+
+// ---- formatting ----
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d Б", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %sБ", float64(n)/float64(div), []string{"К", "М", "Г", "Т", "П"}[exp])
+}
+
+func ago(now, t time.Time) string {
+	if t.IsZero() {
+		return "никогда"
+	}
+	d := now.Sub(t)
+	switch {
+	case d < time.Minute:
+		return "только что"
+	case d < time.Hour:
+		return fmt.Sprintf("%d мин назад", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d ч назад", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%d дн назад", int(d.Hours()/24))
+	}
+}

@@ -1,0 +1,14 @@
+{{define "content"}}
+<section class="card narrow">
+  <h1>Аккаунт</h1>
+  <p class="muted">Логин: <b>{{.Data}}</b></p>
+  <form method="post" action="{{base}}account">
+    <input type="text" name="username" value="{{.Data}}" autocomplete="username" hidden>
+    <label>Текущий пароль <input name="current" type="password" autocomplete="current-password" required></label>
+    <label>Новый пароль (не короче 12 символов) <input name="new" type="password" autocomplete="new-password" minlength="12" required></label>
+    <label>Повторите новый пароль <input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label>
+    <button>Сменить пароль</button>
+  </form>
+  <p class="muted">После смены пароля все сессии завершатся.</p>
+</section>
+{{end}}

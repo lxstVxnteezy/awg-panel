@@ -1,0 +1,10 @@
+{{define "content"}}
+{{with .Data}}
+<section class="card">
+  <h1>Настройка сервера</h1>
+  <p class="muted">Ядро: <b>{{.Core}}</b>{{if .Tools}} · {{.Tools}}{{end}}</p>
+  <p class="muted">{{.Suggest}}</p>
+  {{template "serverfields" .}}
+</section>
+{{end}}
+{{end}}

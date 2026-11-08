@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# End-to-end test in Docker: install a server with scripts/install.sh, drive
+# the panel over HTTP, connect a real client with the generated config and
+# check traffic and stats.
+#
+#   test/e2e.sh [go-fork|go]      (the kernel core needs a real VM)
+set -euo pipefail
+export MSYS_NO_PATHCONV=1
+
+CORE=${1:-go-fork}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=$(mktemp -d)
+NET=awg-e2e
+SRV=awg-e2e-server
+CLI=awg-e2e-client
+IMAGE=ubuntu:24.04
+
+cleanup() {
+	docker rm -f "$SRV" "$CLI" >/dev/null 2>&1 || true
+	docker network rm "$NET" >/dev/null 2>&1 || true
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+cleanup
+WORK=$(mktemp -d)
+
+# Docker and Go on Windows need the native path of the work directory
+WIN_WORK=$(cd "$WORK" && pwd -W 2>/dev/null || pwd)
+
+echo "== building awg-panel for linux"
+(cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$WIN_WORK/awg-panel" ./cmd/awg-panel)
+cp "$ROOT/scripts/install.sh" "$WORK/install.sh"
+
+docker network create "$NET" >/dev/null
+run() { # name
+	docker run -d --name "$1" --hostname "$1" --network "$NET" \
+		--cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
+		-v "$WIN_WORK:/mnt/e2e:ro" "$IMAGE" sleep infinity >/dev/null
+}
+run "$SRV"
+run "$CLI"
+
+echo "== installing server (core: $CORE)"
+docker exec "$SRV" bash /mnt/e2e/install.sh --core "$CORE" --panel-binary /mnt/e2e/awg-panel --panel-port 8080 | tee "$WORK/install.log"
+PASS=$(sed -n 's/^Password: //p' "$WORK/install.log")
+BASE=$(sed -n 's#^Panel: *http://[^/]*\(/.*\)#\1#p' "$WORK/install.log")
+[ -n "$PASS" ] && [ -n "$BASE" ] || { echo "no credentials in installer output"; exit 1; }
+
+echo "== starting the panel"
+docker exec -d "$SRV" bash -c 'set -a; . /etc/default/awg-panel; exec awg-panel serve >/var/log/awg-panel.log 2>&1'
+sleep 2
+
+P="http://127.0.0.1:8080$BASE"
+curlp() { docker exec "$SRV" curl -fsS -b /tmp/jar -c /tmp/jar -H "Origin: http://127.0.0.1:8080" "$@"; }
+
+echo "== login, setup, add client"
+curlp -o /dev/null -d "username=admin" --data-urlencode "password=$PASS" "${P}login"
+curlp -L -d "endpoint=$SRV&listen_port=443&subnet=10.66.66.0/24&dns=&mtu=1280&level=3.1&interface=awg0" "${P}setup" >"$WORK/setup.html"
+grep -q 'Сервер настроен' "$WORK/setup.html" || { echo "setup failed:"; grep -o 'class="msg err">[^<]*' "$WORK/setup.html"; docker exec "$SRV" cat /var/log/awg-panel.log; exit 1; }
+docker exec "$SRV" awg show awg0 | head -3
+
+curlp -L -o /dev/null -d "name=e2e-phone" "${P}clients"
+curlp "${P}clients/1/config" >"$WORK/client.conf"
+grep -q '^I1 = <b 0x' "$WORK/client.conf" || { echo "client config has no I-packets"; exit 1; }
+docker exec "$SRV" awg show awg0 peers | grep -q . || { echo "client not added to the running interface"; exit 1; }
+
+echo "== installing client core"
+docker exec "$CLI" bash /mnt/e2e/install.sh --core go --no-panel >/dev/null
+docker exec "$CLI" apt-get install -y -qq iputils-ping >/dev/null
+
+echo "== connecting"
+# route only the tunnel subnet: 0.0.0.0/0 would take over the container
+sed -e 's#^AllowedIPs = .*#AllowedIPs = 10.66.66.0/24#' -e '/^DNS = /d' "$WORK/client.conf" >"$WORK/e2e0.conf"
+docker exec "$CLI" mkdir -p /etc/amnezia/amneziawg
+docker cp "$WIN_WORK/e2e0.conf" "$CLI:/etc/amnezia/amneziawg/e2e0.conf"
+docker exec "$CLI" bash -c 'chmod 600 /etc/amnezia/amneziawg/e2e0.conf && WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick up e2e0'
+docker exec "$CLI" ping -c 3 -W 3 10.66.66.1
+
+echo "== stats in the panel"
+sleep 35 # the panel polls every 30 s
+STATS=$(curlp "${P}api/clients")
+echo "$STATS"
+echo "$STATS" | grep -q '"online":true' || { echo "client not shown online"; exit 1; }
+
+echo "== disable client: the tunnel must stop"
+curlp -L -o /dev/null -d "" "${P}clients/1/disable"
+if docker exec "$CLI" ping -c 2 -W 2 10.66.66.1 >/dev/null 2>&1; then
+	echo "disabled client still reaches the server"; exit 1
+fi
+curlp -L -o /dev/null -d "" "${P}clients/1/enable"
+# The client still holds the session the server dropped; WireGuard starts a
+# new handshake once its packets go unanswered (KeepaliveTimeout +
+# RekeyTimeout, ~15-20 s).
+back=0
+for i in $(seq 1 20); do
+	if docker exec "$CLI" ping -c 1 -W 2 10.66.66.1 >/dev/null 2>&1; then back=1; break; fi
+done
+[ "$back" = 1 ] || { echo "re-enabled client cannot connect"; exit 1; }
+echo "reconnected after ~$((i * 2)) s"
+
+echo "== PASS ($CORE)"
