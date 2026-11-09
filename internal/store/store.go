@@ -19,11 +19,26 @@ import (
 
 var ErrNotFound = errors.New("not found")
 
-type Store struct {
-	db *sql.DB
+// querier is what *sql.DB and *sql.Tx have in common.
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-const schema = `
+type Store struct {
+	db *sql.DB
+	q  querier // db, or the transaction of InTx
+	tx *sql.Tx // non-nil inside InTx
+}
+
+// migrations[i] brings the schema from version i to i+1. Never edit an
+// applied migration: append a new one. PRAGMA user_version holds the
+// version; databases of the first release have 0 and all tables of
+// migration 0 already, which CREATE ... IF NOT EXISTS tolerates.
+var migrations = []string{
+	// 1: initial schema
+	`
 CREATE TABLE IF NOT EXISTS admins (
 	id            INTEGER PRIMARY KEY,
 	username      TEXT NOT NULL UNIQUE,
@@ -55,7 +70,39 @@ CREATE TABLE IF NOT EXISTS clients (
 	last_handshake INTEGER NOT NULL DEFAULT 0,
 	endpoint       TEXT NOT NULL DEFAULT ''
 );
-`
+`,
+	// 2: per-client local port rotation for clients on the fork
+	`ALTER TABLE clients ADD COLUMN port_rotation TEXT NOT NULL DEFAULT '';`,
+}
+
+func migrate(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version > len(migrations) {
+		return fmt.Errorf("database schema %d is newer than this awg-panel (%d): upgrade the panel", version, len(migrations))
+	}
+	for v := version; v < len(migrations); v++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migrations[v]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", v+1, err)
+		}
+		// PRAGMA does not take parameters
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, v+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func Open(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
@@ -63,14 +110,32 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite: one writer, keeps things simple
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("init schema: %w", err)
+		return nil, fmt.Errorf("database: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, q: db}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// InTx runs fn on a Store bound to one transaction: everything fn does is
+// committed if it returns nil and rolled back otherwise. With a single
+// connection, fn must use only the Store it is given.
+func (s *Store) InTx(ctx context.Context, fn func(*Store) error) error {
+	if s.tx != nil {
+		return fn(s) // already inside one
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := fn(&Store{db: s.db, q: tx, tx: tx}); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
 
 // ---- admins and sessions ----
 
@@ -82,20 +147,20 @@ type Admin struct {
 
 func (s *Store) AdminCount(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM admins`).Scan(&n)
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM admins`).Scan(&n)
 	return n, err
 }
 
 // UpsertAdmin creates the admin or replaces its password hash.
 func (s *Store) UpsertAdmin(ctx context.Context, username, hash string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO admins(username, password_hash) VALUES(?, ?)
+	_, err := s.q.ExecContext(ctx, `INSERT INTO admins(username, password_hash) VALUES(?, ?)
 		ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash`, username, hash)
 	return err
 }
 
 func (s *Store) AdminByName(ctx context.Context, username string) (Admin, error) {
 	var a Admin
-	err := s.db.QueryRowContext(ctx, `SELECT id, username, password_hash FROM admins WHERE username = ?`, username).
+	err := s.q.QueryRowContext(ctx, `SELECT id, username, password_hash FROM admins WHERE username = ?`, username).
 		Scan(&a.ID, &a.Username, &a.PasswordHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
@@ -105,7 +170,7 @@ func (s *Store) AdminByName(ctx context.Context, username string) (Admin, error)
 
 func (s *Store) AdminByID(ctx context.Context, id int64) (Admin, error) {
 	var a Admin
-	err := s.db.QueryRowContext(ctx, `SELECT id, username, password_hash FROM admins WHERE id = ?`, id).
+	err := s.q.QueryRowContext(ctx, `SELECT id, username, password_hash FROM admins WHERE id = ?`, id).
 		Scan(&a.ID, &a.Username, &a.PasswordHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
@@ -125,7 +190,7 @@ func (s *Store) NewSession(ctx context.Context, adminID int64, ttl time.Duration
 		return "", err
 	}
 	token := hex.EncodeToString(b)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions(token_hash, admin_id, expires_at) VALUES(?, ?, ?)`,
+	_, err := s.q.ExecContext(ctx, `INSERT INTO sessions(token_hash, admin_id, expires_at) VALUES(?, ?, ?)`,
 		hashToken(token), adminID, time.Now().Add(ttl).Unix())
 	return token, err
 }
@@ -133,7 +198,7 @@ func (s *Store) NewSession(ctx context.Context, adminID int64, ttl time.Duration
 // SessionAdmin returns the admin of a valid session.
 func (s *Store) SessionAdmin(ctx context.Context, token string) (int64, error) {
 	var id, exp int64
-	err := s.db.QueryRowContext(ctx, `SELECT admin_id, expires_at FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &exp)
+	err := s.q.QueryRowContext(ctx, `SELECT admin_id, expires_at FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &exp)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && time.Now().Unix() > exp) {
 		return 0, ErrNotFound
 	}
@@ -141,13 +206,13 @@ func (s *Store) SessionAdmin(ctx context.Context, token string) (int64, error) {
 }
 
 func (s *Store) DeleteSession(ctx context.Context, token string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
+	_, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
 	return err
 }
 
 // DeleteAdminSessions logs an admin out everywhere (after a password change).
 func (s *Store) DeleteAdminSessions(ctx context.Context, adminID int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE admin_id = ? OR expires_at < ?`, adminID, time.Now().Unix())
+	_, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE admin_id = ? OR expires_at < ?`, adminID, time.Now().Unix())
 	return err
 }
 
@@ -186,7 +251,7 @@ func (sv Server) Address() (netip.Prefix, error) {
 
 func (s *Store) getSetting(ctx context.Context, key string, v any) error {
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&raw)
+	err := s.q.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -201,7 +266,7 @@ func (s *Store) setSetting(ctx context.Context, key string, v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES(?, ?)
+	_, err = s.q.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES(?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, string(raw))
 	return err
 }
@@ -232,17 +297,21 @@ type Client struct {
 	TxTotal       int64
 	LastHandshake time.Time
 	Endpoint      string
+	// PortRotation ("120-300" seconds) is added to the config of clients
+	// that run the lxstVxnteezy fork; "" for official apps, which reject
+	// the key.
+	PortRotation string
 }
 
 const clientCols = `id, name, private_key, public_key, psk, address, ipackets, enabled, created_at,
-	rx_total, tx_total, last_handshake, endpoint`
+	rx_total, tx_total, last_handshake, endpoint, port_rotation`
 
 func scanClient(row interface{ Scan(...any) error }) (Client, error) {
 	var c Client
 	var addr, ipk string
 	var created, hs int64
 	err := row.Scan(&c.ID, &c.Name, &c.Keys.Private, &c.Keys.Public, &c.PSK, &addr, &ipk, &c.Enabled,
-		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint)
+		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation)
 	if err != nil {
 		return c, err
 	}
@@ -260,7 +329,7 @@ func scanClient(row interface{ Scan(...any) error }) (Client, error) {
 }
 
 func (s *Store) Clients(ctx context.Context) ([]Client, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+clientCols+` FROM clients ORDER BY id`)
+	rows, err := s.q.QueryContext(ctx, `SELECT `+clientCols+` FROM clients ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +346,7 @@ func (s *Store) Clients(ctx context.Context) ([]Client, error) {
 }
 
 func (s *Store) Client(ctx context.Context, id int64) (Client, error) {
-	c, err := scanClient(s.db.QueryRowContext(ctx, `SELECT `+clientCols+` FROM clients WHERE id = ?`, id))
+	c, err := scanClient(s.q.QueryRowContext(ctx, `SELECT `+clientCols+` FROM clients WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -311,7 +380,7 @@ func (s *Store) AddClient(ctx context.Context, c Client) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO clients(name, private_key, public_key, psk, address, ipackets, enabled, created_at)
+	res, err := s.q.ExecContext(ctx, `INSERT INTO clients(name, private_key, public_key, psk, address, ipackets, enabled, created_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, c.Name, c.Keys.Private, c.Keys.Public, c.PSK, c.Address.String(), string(ipk), c.Enabled, time.Now().Unix())
 	if err != nil {
 		return 0, err
@@ -331,12 +400,27 @@ func (s *Store) SetClientIPackets(ctx context.Context, id int64, ipackets []stri
 	return s.exec1(ctx, `UPDATE clients SET ipackets = ? WHERE id = ?`, string(ipk), id)
 }
 
+func (s *Store) SetClientPortRotation(ctx context.Context, id int64, rang string) error {
+	return s.exec1(ctx, `UPDATE clients SET port_rotation = ? WHERE id = ?`, rang, id)
+}
+
+// SetClientKeys replaces a client's keys, PSK and I-packets (reissue).
+func (s *Store) SetClientKeys(ctx context.Context, id int64, keys gen.KeyPair, psk string, ipackets []string) error {
+	ipk, err := json.Marshal(ipackets)
+	if err != nil {
+		return err
+	}
+	return s.exec1(ctx, `UPDATE clients SET private_key = ?, public_key = ?, psk = ?, ipackets = ?,
+		rx_last = 0, tx_last = 0, last_handshake = 0, endpoint = '' WHERE id = ?`,
+		keys.Private, keys.Public, psk, string(ipk), id)
+}
+
 func (s *Store) DeleteClient(ctx context.Context, id int64) error {
 	return s.exec1(ctx, `DELETE FROM clients WHERE id = ?`, id)
 }
 
 func (s *Store) exec1(ctx context.Context, q string, args ...any) error {
-	res, err := s.db.ExecContext(ctx, q, args...)
+	res, err := s.q.ExecContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
@@ -358,11 +442,11 @@ type PeerStat struct {
 // resets its counters when the interface restarts; a counter smaller than
 // the last one seen is treated as a restart.
 func (s *Store) UpdateStats(ctx context.Context, stats []PeerStat) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	return s.InTx(ctx, func(s *Store) error { return s.updateStats(ctx, stats) })
+}
+
+func (s *Store) updateStats(ctx context.Context, stats []PeerStat) error {
+	tx := s.q
 	for _, st := range stats {
 		var rxLast, txLast int64
 		err := tx.QueryRowContext(ctx, `SELECT rx_last, tx_last FROM clients WHERE public_key = ?`, st.PublicKey).Scan(&rxLast, &txLast)
@@ -387,12 +471,12 @@ func (s *Store) UpdateStats(ctx context.Context, stats []PeerStat) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // ResetCounterBaseline forgets the last seen counters, e.g. after the
 // interface was brought up again by the panel.
 func (s *Store) ResetCounterBaseline(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE clients SET rx_last = 0, tx_last = 0`)
+	_, err := s.q.ExecContext(ctx, `UPDATE clients SET rx_last = 0, tx_last = 0`)
 	return err
 }

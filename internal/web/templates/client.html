@@ -10,10 +10,30 @@
     <form method="post" action="{{base}}clients/{{.Client.ID}}/{{if .Client.Enabled}}disable{{else}}enable{{end}}" class="inline">
       <button>{{if .Client.Enabled}}Отключить{{else}}Включить{{end}}</button>
     </form>
+    <form method="post" action="{{base}}clients/{{.Client.ID}}/reissue" class="inline" data-confirm="Перевыпустить конфиг {{.Client.Name}}? Новые ключи: текущий конфиг сразу перестанет работать.">
+      <button>Перевыпустить конфиг</button>
+    </form>
     <form method="post" action="{{base}}clients/{{.Client.ID}}/delete" class="inline" data-confirm="Удалить клиента {{.Client.Name}}? Его конфиг перестанет работать.">
       <button class="danger">Удалить</button>
     </form>
   </div>
+  <p class="muted">«Перевыпустить» — если конфиг утёк или устройство потеряно: новые ключи, PSK и I-пакеты, имя и адрес те же.</p>
+</section>
+
+<section class="card">
+  <h2>Клиент на форке</h2>
+  <form method="post" action="{{base}}clients/{{.Client.ID}}/port-rotation" class="grid">
+    <label class="check">
+      <input type="checkbox" name="fork" {{if .Client.PortRotation}}checked{{end}}>
+      Клиент использует AmneziaWG lxst (форк): добавить в конфиг смену локального порта
+    </label>
+    <label>Интервал смены порта, секунд
+      <input name="interval" value="{{if .Client.PortRotation}}{{.Client.PortRotation}}{{else}}{{.DefaultRotation}}{{end}}" placeholder="{{.DefaultRotation}}">
+      <small>Число или диапазон, от 10 секунд. Каждые N секунд клиент переходит на новый порт и шлёт новый хендшейк с I-пакетами.</small>
+    </label>
+    <div class="actions"><button>Сохранить</button></div>
+  </form>
+  <p class="muted">Официальные приложения AmneziaVPN и AmneziaWG не импортируют конфиг со строкой <code>PortRotation</code>. Включайте только для устройств с форком.</p>
 </section>
 
 <section class="card">

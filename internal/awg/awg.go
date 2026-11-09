@@ -57,6 +57,15 @@ func New(iface, confDir string) *Manager {
 
 func (m *Manager) ConfPath() string { return filepath.Join(m.ConfDir, m.Interface+".conf") }
 
+// ReadConfig returns the current config file ("" if there is none yet).
+func (m *Manager) ReadConfig() (string, error) {
+	b, err := os.ReadFile(m.ConfPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(b), err
+}
+
 // WriteConfig atomically replaces the interface config (it holds the
 // private key, so 0600).
 func (m *Manager) WriteConfig(content string) error {

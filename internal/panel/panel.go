@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 // Core is what the panel needs from the interface manager.
 type Core interface {
+	ReadConfig() (string, error)
 	WriteConfig(content string) error
 	IsUp(ctx context.Context) bool
 	Up(ctx context.Context) error
@@ -36,9 +38,81 @@ type Panel struct {
 	mu    sync.Mutex // serializes config changes
 }
 
-var ErrNotSetUp = errors.New("server is not set up yet")
+// ApplyError means the core rejected the new configuration. The change was
+// rolled back in the database and the previous config restored.
+type ApplyError struct{ Err error }
 
-// SetupInput is the first-run form.
+func (e *ApplyError) Error() string {
+	return "ядро не приняло новую конфигурацию, изменения отменены: " + e.Err.Error()
+}
+func (e *ApplyError) Unwrap() error { return e.Err }
+
+// how a change reaches the running interface
+type applyKind int
+
+const (
+	applyNone    applyKind = iota // only client configs change
+	applySync                     // peers changed: awg syncconf, nobody is dropped
+	applyRestart                  // interface settings changed: restart if running
+	applyUp                       // setup: bring the interface up (restart if running)
+)
+
+func (p *Panel) applyCore(ctx context.Context, kind applyKind) error {
+	switch kind {
+	case applySync:
+		return p.Core.Sync(ctx)
+	case applyRestart:
+		if p.Core.IsUp(ctx) {
+			return p.Core.Restart(ctx)
+		}
+	case applyUp:
+		if p.Core.IsUp(ctx) {
+			return p.Core.Restart(ctx)
+		}
+		return p.Core.Up(ctx)
+	}
+	return nil
+}
+
+// change runs fn in a transaction, renders the server config from the
+// result and applies it. If the core rejects it, the transaction is rolled
+// back and the previous config file is put back and applied again, so the
+// database, the file and the interface never disagree.
+func (p *Panel) change(ctx context.Context, kind applyKind, fn func(s *store.Store) error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.Store.InTx(ctx, func(s *store.Store) error {
+		if err := fn(s); err != nil {
+			return err
+		}
+		if kind == applyNone {
+			return nil
+		}
+		conf, err := renderServer(ctx, s)
+		if err != nil {
+			return err
+		}
+		prev, prevErr := p.Core.ReadConfig()
+		if err := p.Core.WriteConfig(conf); err != nil {
+			return err
+		}
+		if err := p.applyCore(ctx, kind); err != nil {
+			if prevErr == nil && prev != "" {
+				if werr := p.Core.WriteConfig(prev); werr == nil {
+					if rerr := p.applyCore(ctx, kind); rerr != nil {
+						log.Printf("restoring the previous config failed too: %v", rerr)
+					}
+				}
+			}
+			return &ApplyError{err}
+		}
+		return nil
+	})
+}
+
+var ErrNotSetUp = errors.New("сервер ещё не настроен")
+
+// SetupInput is the server settings form.
 type SetupInput struct {
 	Interface      string
 	Endpoint       string
@@ -59,56 +133,57 @@ func (in *SetupInput) validate() ([]Warning, error) {
 	var warns []Warning
 	in.Endpoint = strings.TrimSpace(in.Endpoint)
 	if in.Endpoint == "" {
-		return nil, errors.New("endpoint is required: the public IP or domain of this server")
+		return nil, errors.New("укажите адрес сервера: публичный IP или домен")
+	}
+	if strings.ContainsAny(in.Endpoint, " \t\n\r/") {
+		return nil, fmt.Errorf("неверный адрес сервера %q", in.Endpoint)
 	}
 	if in.Interface == "" {
 		in.Interface = "awg0"
 	}
 	if !gen.ValidWAN(in.Interface) {
-		return nil, fmt.Errorf("bad interface name %q", in.Interface)
+		return nil, fmt.Errorf("неверное имя интерфейса %q", in.Interface)
 	}
 	if in.ListenPort < 1 || in.ListenPort > 65535 {
-		return nil, fmt.Errorf("bad port %d", in.ListenPort)
+		return nil, fmt.Errorf("неверный порт %d", in.ListenPort)
 	}
-	p, err := netip.ParsePrefix(strings.TrimSpace(in.Subnet))
-	if err != nil || !p.Addr().Is4() || p.Bits() > 30 || p.Bits() < 8 {
-		return nil, fmt.Errorf("subnet %q must be an IPv4 network between /8 and /30", in.Subnet)
+	pfx, err := netip.ParsePrefix(strings.TrimSpace(in.Subnet))
+	if err != nil || !pfx.Addr().Is4() || pfx.Bits() > 30 || pfx.Bits() < 8 {
+		return nil, fmt.Errorf("подсеть %q должна быть IPv4-сетью от /8 до /30", in.Subnet)
 	}
-	in.Subnet = p.Masked().String()
+	in.Subnet = pfx.Masked().String()
 	if in.MTU < 1280 || in.MTU > 1420 {
-		return nil, fmt.Errorf("MTU %d is out of range 1280-1420", in.MTU)
+		return nil, fmt.Errorf("MTU %d вне диапазона 1280–1420", in.MTU)
 	}
 	in.WAN = strings.TrimSpace(in.WAN)
 	if in.WAN != "" && !gen.ValidWAN(in.WAN) {
-		return nil, fmt.Errorf("bad WAN interface name %q", in.WAN)
+		return nil, fmt.Errorf("неверное имя внешнего интерфейса %q", in.WAN)
 	}
 	if !in.Level.Valid() {
-		return nil, fmt.Errorf("unknown AmneziaWG level %q", in.Level)
+		return nil, fmt.Errorf("неизвестный уровень протокола %q", in.Level)
 	}
 	if strings.ContainsAny(in.DNS, "\n\r") {
-		return nil, errors.New("bad DNS")
+		return nil, errors.New("неверный DNS")
 	}
 	if in.Level.HasIPackets() {
 		if strings.TrimSpace(in.SNI) == "" {
 			sni, mismatch := gen.DefaultSNI(in.Endpoint)
 			in.SNI = sni
 			if mismatch {
-				warns = append(warns, Warning(fmt.Sprintf("The endpoint is an IP address, so the QUIC disguise uses %s, which does not resolve to this server. A DPI comparing SNI with the destination IP can flag it: point a domain of yours at the server and use it as the endpoint or SNI.", sni)))
+				warns = append(warns, Warning(fmt.Sprintf("Адрес сервера — не домен, поэтому маскировка QUIC использует %s, который не указывает на этот сервер. DPI может сравнить SNI с IP назначения: направьте свой домен на сервер и укажите его как адрес сервера или SNI.", sni)))
 			}
 		} else if in.SNI, err = gen.NormalizeSNI(in.SNI); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("SNI: %w", err)
 		}
 	}
 	if in.DisableCookies {
-		warns = append(warns, "Cookies are disabled: the server has no protection against handshake floods.")
+		warns = append(warns, "Cookies отключены: у сервера нет защиты от флуда хендшейками.")
 	}
 	return warns, nil
 }
 
 // Setup creates the server and brings the interface up.
 func (p *Panel) Setup(ctx context.Context, in SetupInput) ([]Warning, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	warns, err := in.validate()
 	if err != nil {
 		return nil, err
@@ -117,98 +192,77 @@ func (p *Panel) Setup(ctx context.Context, in SetupInput) ([]Warning, error) {
 	if err != nil {
 		return nil, err
 	}
-	sv := store.Server{
-		Interface: in.Interface, Endpoint: in.Endpoint, ListenPort: in.ListenPort, Subnet: in.Subnet,
-		DNS: in.DNS, MTU: in.MTU, WAN: in.WAN, SNI: in.SNI, DisableCookies: in.DisableCookies,
-		Keys: gen.NewKeyPair(), Obf: obf,
-	}
-	if err := p.Store.SaveServer(ctx, sv); err != nil {
-		return nil, err
-	}
-	if err := p.writeLocked(ctx); err != nil {
-		return warns, err
-	}
-	if p.Core.IsUp(ctx) {
-		return warns, p.Core.Restart(ctx)
-	}
-	return warns, p.Core.Up(ctx)
+	err = p.change(ctx, applyUp, func(s *store.Store) error {
+		if _, err := s.Server(ctx); err == nil {
+			return errors.New("сервер уже настроен")
+		}
+		return s.SaveServer(ctx, store.Server{
+			Interface: in.Interface, Endpoint: in.Endpoint, ListenPort: in.ListenPort, Subnet: in.Subnet,
+			DNS: in.DNS, MTU: in.MTU, WAN: in.WAN, SNI: in.SNI, DisableCookies: in.DisableCookies,
+			Keys: gen.NewKeyPair(), Obf: obf,
+		})
+	})
+	return warns, err
 }
 
 // UpdateServer changes server settings. Changing the level or SNI gives
 // every client new I-packets; obfuscation parameters are regenerated only
 // when the level changes. Clients need their configs again in both cases.
 func (p *Panel) UpdateServer(ctx context.Context, in SetupInput) (warns []Warning, clientsChanged bool, err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	sv, err := p.Store.Server(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	in.Interface = sv.Interface // renaming the interface is not supported
-	if warns, err = in.validate(); err != nil {
-		return nil, false, err
-	}
-	if in.Subnet != sv.Subnet {
-		return nil, false, errors.New("the subnet cannot be changed once clients exist; set up a new server instead")
-	}
-	levelChanged := in.Level != sv.Obf.Level
-	sniChanged := in.SNI != sv.SNI
-	clientsChanged = levelChanged || sniChanged || in.Endpoint != sv.Endpoint ||
-		in.ListenPort != sv.ListenPort || in.MTU != sv.MTU || in.DNS != sv.DNS || in.DisableCookies != sv.DisableCookies
-	if levelChanged {
-		if sv.Obf, err = gen.NewObfuscation(in.Level); err != nil {
-			return nil, false, err
+	err = p.change(ctx, applyRestart, func(s *store.Store) error {
+		sv, err := s.Server(ctx)
+		if err != nil {
+			return err
 		}
-	}
-	sv.Endpoint, sv.ListenPort, sv.DNS, sv.MTU, sv.WAN, sv.SNI, sv.DisableCookies =
-		in.Endpoint, in.ListenPort, in.DNS, in.MTU, in.WAN, in.SNI, in.DisableCookies
-	if err := p.Store.SaveServer(ctx, sv); err != nil {
-		return nil, false, err
-	}
-	if levelChanged || sniChanged {
-		if err := p.regenIPacketsLocked(ctx, sv); err != nil {
-			return nil, false, err
+		in.Interface = sv.Interface // renaming the interface is not supported
+		if warns, err = in.validate(); err != nil {
+			return err
 		}
-	}
-	if err := p.writeLocked(ctx); err != nil {
-		return warns, clientsChanged, err
-	}
-	if p.Core.IsUp(ctx) {
-		// MTU, Address and PostUp only change on a restart
-		return warns, clientsChanged, p.Core.Restart(ctx)
-	}
-	return warns, clientsChanged, nil
+		if in.Subnet != sv.Subnet {
+			return errors.New("подсеть нельзя сменить после настройки")
+		}
+		levelChanged := in.Level != sv.Obf.Level
+		sniChanged := in.SNI != sv.SNI
+		clientsChanged = levelChanged || sniChanged || in.Endpoint != sv.Endpoint ||
+			in.ListenPort != sv.ListenPort || in.MTU != sv.MTU || in.DNS != sv.DNS || in.DisableCookies != sv.DisableCookies
+		if levelChanged {
+			if sv.Obf, err = gen.NewObfuscation(in.Level); err != nil {
+				return err
+			}
+		}
+		sv.Endpoint, sv.ListenPort, sv.DNS, sv.MTU, sv.WAN, sv.SNI, sv.DisableCookies =
+			in.Endpoint, in.ListenPort, in.DNS, in.MTU, in.WAN, in.SNI, in.DisableCookies
+		if err := s.SaveServer(ctx, sv); err != nil {
+			return err
+		}
+		if levelChanged || sniChanged {
+			return regenIPackets(ctx, s, sv)
+		}
+		return nil
+	})
+	return warns, clientsChanged, err
 }
 
 // RegenerateObfuscation replaces H, S, junk, header protection key and all
 // I-packets. Every client has to import its config again.
 func (p *Panel) RegenerateObfuscation(ctx context.Context) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	sv, err := p.Store.Server(ctx)
-	if err != nil {
-		return err
-	}
-	if sv.Obf, err = gen.NewObfuscation(sv.Obf.Level); err != nil {
-		return err
-	}
-	if err := p.Store.SaveServer(ctx, sv); err != nil {
-		return err
-	}
-	if err := p.regenIPacketsLocked(ctx, sv); err != nil {
-		return err
-	}
-	if err := p.writeLocked(ctx); err != nil {
-		return err
-	}
-	if p.Core.IsUp(ctx) {
-		return p.Core.Restart(ctx)
-	}
-	return nil
+	return p.change(ctx, applyRestart, func(s *store.Store) error {
+		sv, err := s.Server(ctx)
+		if err != nil {
+			return err
+		}
+		if sv.Obf, err = gen.NewObfuscation(sv.Obf.Level); err != nil {
+			return err
+		}
+		if err := s.SaveServer(ctx, sv); err != nil {
+			return err
+		}
+		return regenIPackets(ctx, s, sv)
+	})
 }
 
-func (p *Panel) regenIPacketsLocked(ctx context.Context, sv store.Server) error {
-	clients, err := p.Store.Clients(ctx)
+func regenIPackets(ctx context.Context, s *store.Store, sv store.Server) error {
+	clients, err := s.Clients(ctx)
 	if err != nil {
 		return err
 	}
@@ -217,7 +271,7 @@ func (p *Panel) regenIPacketsLocked(ctx context.Context, sv store.Server) error 
 		if err != nil {
 			return err
 		}
-		if err := p.Store.SetClientIPackets(ctx, c.ID, ipk); err != nil {
+		if err := s.SetClientIPackets(ctx, c.ID, ipk); err != nil {
 			return err
 		}
 	}
@@ -226,66 +280,123 @@ func (p *Panel) regenIPacketsLocked(ctx context.Context, sv store.Server) error 
 
 func validName(name string) error {
 	if name == "" || utf8.RuneCountInString(name) > 64 {
-		return errors.New("client name must be 1-64 characters")
+		return errors.New("имя клиента должно быть от 1 до 64 символов")
 	}
 	if strings.ContainsAny(name, "\n\r\t/\\") {
-		return errors.New("client name must not contain line breaks, tabs or slashes")
+		return errors.New("имя клиента не должно содержать переводы строк, табуляцию и слэши")
 	}
 	return nil
 }
 
 // AddClient creates a client and adds it to the running interface.
 func (p *Panel) AddClient(ctx context.Context, name string) (int64, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	name = strings.TrimSpace(name)
 	if err := validName(name); err != nil {
 		return 0, err
 	}
-	sv, err := p.Store.Server(ctx)
-	if err != nil {
-		return 0, err
-	}
-	subnet, err := sv.Prefix()
-	if err != nil {
-		return 0, err
-	}
-	addr, err := p.Store.NextAddress(ctx, subnet)
-	if err != nil {
-		return 0, err
-	}
-	ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI)
-	if err != nil {
-		return 0, err
-	}
-	id, err := p.Store.AddClient(ctx, store.Client{
-		Name: name, Keys: gen.NewKeyPair(), PSK: gen.NewPSK(), Address: addr, IPackets: ipk, Enabled: true,
+	var id int64
+	err := p.change(ctx, applySync, func(s *store.Store) error {
+		sv, err := s.Server(ctx)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return ErrNotSetUp
+			}
+			return err
+		}
+		subnet, err := sv.Prefix()
+		if err != nil {
+			return err
+		}
+		addr, err := s.NextAddress(ctx, subnet)
+		if err != nil {
+			return fmt.Errorf("в подсети %s не осталось свободных адресов", subnet)
+		}
+		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI)
+		if err != nil {
+			return err
+		}
+		id, err = s.AddClient(ctx, store.Client{
+			Name: name, Keys: gen.NewKeyPair(), PSK: gen.NewPSK(), Address: addr, IPackets: ipk, Enabled: true,
+		})
+		if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+			return fmt.Errorf("клиент с именем %q уже есть", name)
+		}
+		return err
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return 0, fmt.Errorf("a client named %q already exists", name)
-		}
 		return 0, err
 	}
-	return id, p.applyLocked(ctx)
+	return id, nil
 }
 
 func (p *Panel) SetClientEnabled(ctx context.Context, id int64, enabled bool) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.Store.SetClientEnabled(ctx, id, enabled); err != nil {
-		return err
-	}
-	return p.applyLocked(ctx)
+	return p.change(ctx, applySync, func(s *store.Store) error {
+		return s.SetClientEnabled(ctx, id, enabled)
+	})
 }
 
 func (p *Panel) DeleteClient(ctx context.Context, id int64) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.Store.DeleteClient(ctx, id); err != nil {
+	return p.change(ctx, applySync, func(s *store.Store) error {
+		return s.DeleteClient(ctx, id)
+	})
+}
+
+// ReissueClient gives a client new keys, PSK and I-packets: the old config
+// stops working (lost device, leaked file); name and address stay.
+func (p *Panel) ReissueClient(ctx context.Context, id int64) error {
+	return p.change(ctx, applySync, func(s *store.Store) error {
+		sv, err := s.Server(ctx)
+		if err != nil {
+			return err
+		}
+		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI)
+		if err != nil {
+			return err
+		}
+		return s.SetClientKeys(ctx, id, gen.NewKeyPair(), gen.NewPSK(), ipk)
+	})
+}
+
+// DefaultPortRotation is offered for clients on the fork.
+const DefaultPortRotation = "120-300"
+
+// NormalizePortRotation checks a rotation interval: "" or "0" (off),
+// "N" or "LO-HI" seconds, at least 10 (as amneziawg-go enforces).
+func NormalizePortRotation(v string) (string, error) {
+	v = strings.ReplaceAll(strings.TrimSpace(v), " ", "")
+	if v == "" || v == "0" {
+		return "", nil
+	}
+	loS, hiS, isRange := strings.Cut(v, "-")
+	lo, err1 := strconv.Atoi(loS)
+	hi := lo
+	var err2 error
+	if isRange {
+		hi, err2 = strconv.Atoi(hiS)
+	}
+	if err1 != nil || err2 != nil || hi < lo {
+		return "", fmt.Errorf("интервал смены порта %q: нужно число секунд или диапазон, например 120-300", v)
+	}
+	if lo < 10 || hi > 86400 {
+		return "", errors.New("интервал смены порта: от 10 секунд до суток")
+	}
+	if lo == hi {
+		return strconv.Itoa(lo), nil
+	}
+	return fmt.Sprintf("%d-%d", lo, hi), nil
+}
+
+// SetClientPortRotation turns local port rotation on ("120-300") or off
+// ("") in a client's config. Only clients on the lxstVxnteezy fork
+// understand it; the server config does not change.
+func (p *Panel) SetClientPortRotation(ctx context.Context, id int64, rang string) error {
+	rang, err := NormalizePortRotation(rang)
+	if err != nil {
 		return err
 	}
-	return p.applyLocked(ctx)
+	return p.change(ctx, applyNone, func(s *store.Store) error {
+		return s.SetClientPortRotation(ctx, id, rang)
+	})
 }
 
 // ClientConfig renders a client's awg-quick config.
@@ -301,23 +412,23 @@ func (p *Panel) ClientConfig(ctx context.Context, id int64) (store.Client, strin
 	return c, gen.ClientConfig(gen.Client{
 		PrivateKey: c.Keys.Private, PSK: c.PSK, Address: c.Address, DNS: sv.DNS, MTU: sv.MTU,
 		IPackets: c.IPackets, ServerPublicKey: sv.Keys.Public, Endpoint: gen.HostPort(sv.Endpoint, sv.ListenPort),
-		DisableCookies: sv.DisableCookies, Obf: sv.Obf,
+		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, Obf: sv.Obf,
 	}), nil
 }
 
-// writeLocked renders the server config with the enabled clients.
-func (p *Panel) writeLocked(ctx context.Context) error {
-	sv, err := p.Store.Server(ctx)
+// renderServer renders the server config with the enabled clients.
+func renderServer(ctx context.Context, s *store.Store) (string, error) {
+	sv, err := s.Server(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	addr, err := sv.Address()
 	if err != nil {
-		return err
+		return "", err
 	}
-	clients, err := p.Store.Clients(ctx)
+	clients, err := s.Clients(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var peers []gen.Peer
 	for _, c := range clients {
@@ -325,25 +436,21 @@ func (p *Panel) writeLocked(ctx context.Context) error {
 			peers = append(peers, gen.Peer{Name: c.Name, PublicKey: c.Keys.Public, PSK: c.PSK, Address: c.Address})
 		}
 	}
-	return p.Core.WriteConfig(gen.ServerConfig(gen.Server{
+	return gen.ServerConfig(gen.Server{
 		PrivateKey: sv.Keys.Private, Address: addr, ListenPort: sv.ListenPort, MTU: sv.MTU,
 		WAN: sv.WAN, DisableCookies: sv.DisableCookies, Obf: sv.Obf,
-	}, peers))
-}
-
-// applyLocked writes the config and syncs a running interface.
-func (p *Panel) applyLocked(ctx context.Context) error {
-	if err := p.writeLocked(ctx); err != nil {
-		return err
-	}
-	return p.Core.Sync(ctx)
+	}, peers), nil
 }
 
 // Interface control.
 func (p *Panel) Start(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.writeLocked(ctx); err != nil {
+	conf, err := renderServer(ctx, p.Store)
+	if err != nil {
+		return err
+	}
+	if err := p.Core.WriteConfig(conf); err != nil {
 		return err
 	}
 	return p.Core.Up(ctx)
@@ -356,12 +463,7 @@ func (p *Panel) Stop(ctx context.Context) error {
 }
 
 func (p *Panel) Restart(ctx context.Context) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.writeLocked(ctx); err != nil {
-		return err
-	}
-	return p.Core.Restart(ctx)
+	return p.change(ctx, applyRestart, func(*store.Store) error { return nil })
 }
 
 // CollectStats polls the interface every interval until ctx ends.

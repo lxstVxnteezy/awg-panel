@@ -21,6 +21,7 @@ type fakeCore struct {
 	up   bool
 }
 
+func (f *fakeCore) ReadConfig() (string, error)                    { return f.conf, nil }
 func (f *fakeCore) WriteConfig(c string) error                     { f.conf = c; return nil }
 func (f *fakeCore) IsUp(context.Context) bool                      { return f.up }
 func (f *fakeCore) Up(context.Context) error                       { f.up = true; return nil }
@@ -277,4 +278,40 @@ func firstMsg(b string) string {
 		return b[:200]
 	}
 	return b
+}
+
+func TestReissueAndForkClient(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+	_, before := e.get(t, "clients/1/config")
+
+	b := body(e.post(t, "clients/1/reissue", nil))
+	if !strings.Contains(b, "Конфиг перевыпущен") {
+		t.Fatalf("reissue: %s", firstMsg(b))
+	}
+	if _, after := e.get(t, "clients/1/config"); after == before {
+		t.Fatal("config unchanged after reissue")
+	}
+
+	b = body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {""}}))
+	if !strings.Contains(b, "Смена порта включена") {
+		t.Fatalf("enable rotation: %s", firstMsg(b))
+	}
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "PortRotation = 120-300") {
+		t.Fatal("default interval not in the config")
+	}
+	if _, list := e.get(t, ""); !strings.Contains(list, ">форк<") {
+		t.Fatal("no fork tag in the client list")
+	}
+	b = body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {"3"}}))
+	if !strings.Contains(b, "от 10 секунд") {
+		t.Fatalf("too short interval: %s", firstMsg(b))
+	}
+	body(e.post(t, "clients/1/port-rotation", url.Values{}))
+	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "PortRotation") {
+		t.Fatal("rotation not turned off")
+	}
 }

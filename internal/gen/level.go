@@ -52,15 +52,15 @@ func ParseLevel(s string) (Level, error) {
 func (l Level) Describe() string {
 	switch l {
 	case Level10:
-		return "AWG 1.0: junk packets, S1/S2, fixed H1-H4. Any AmneziaWG client."
+		return "AWG 1.0 — мусорные пакеты, S1/S2, H1–H4. Любые клиенты AmneziaWG"
 	case Level15:
-		return "AWG 1.5: + QUIC I-packets."
+		return "AWG 1.5 — + I-пакеты под QUIC"
 	case Level20:
-		return "AWG 2.0: + S3/S4, H1-H4 ranges."
+		return "AWG 2.0 — + S3/S4, диапазоны H1–H4"
 	case Level30:
-		return "AWG 3.0: + header protection, content padding, timings."
+		return "AWG 3.0 — + защита заголовков, паддинг, тайминги"
 	case Level31:
-		return "AWG 3.1: + random trailers, disable cookies. Latest clients only."
+		return "AWG 3.1 — + случайные хвосты пакетов. Только свежие клиенты"
 	}
 	return string(l)
 }

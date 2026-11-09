@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,10 +17,21 @@ type fakeCore struct {
 	conf    string
 	up      bool
 	actions []string
+	// reject makes Sync and Restart fail for configs it matches, like an
+	// old core that does not know a key
+	reject func(conf string) bool
 }
 
-func (f *fakeCore) WriteConfig(c string) error { f.conf = c; return nil }
-func (f *fakeCore) IsUp(context.Context) bool  { return f.up }
+func (f *fakeCore) rejected() error {
+	if f.reject != nil && f.reject(f.conf) {
+		return errors.New("Line unrecognized")
+	}
+	return nil
+}
+
+func (f *fakeCore) ReadConfig() (string, error) { return f.conf, nil }
+func (f *fakeCore) WriteConfig(c string) error  { f.conf = c; return nil }
+func (f *fakeCore) IsUp(context.Context) bool   { return f.up }
 func (f *fakeCore) Up(context.Context) error {
 	f.up = true
 	f.actions = append(f.actions, "up")
@@ -32,11 +44,11 @@ func (f *fakeCore) Down(context.Context) error {
 }
 func (f *fakeCore) Restart(context.Context) error {
 	f.actions = append(f.actions, "restart")
-	return nil
+	return f.rejected()
 }
 func (f *fakeCore) Sync(context.Context) error {
 	f.actions = append(f.actions, "sync")
-	return nil
+	return f.rejected()
 }
 func (f *fakeCore) Dump(context.Context) ([]store.PeerStat, error) { return nil, nil }
 func (f *fakeCore) Detect(context.Context) awg.CoreInfo            { return awg.CoreInfo{} }
@@ -81,7 +93,7 @@ func TestSetupAndClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	id2, _ := p.AddClient(ctx, "laptop")
-	if _, err := p.AddClient(ctx, "phone"); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if _, err := p.AddClient(ctx, "phone"); err == nil || !strings.Contains(err.Error(), "уже есть") {
 		t.Fatalf("duplicate name: %v", err)
 	}
 	if _, err := p.AddClient(ctx, "bad\nname"); err == nil {
@@ -186,5 +198,106 @@ func TestSetupValidation(t *testing.T) {
 	warns, err := p.Setup(ctx, in)
 	if err != nil || len(warns) != 1 {
 		t.Fatalf("IP endpoint: %v %v", warns, err)
+	}
+}
+
+// The core rejects the new config: the database change is rolled back and
+// the previous config is put back on the interface.
+func TestRollbackWhenCoreRejects(t *testing.T) {
+	ctx := context.Background()
+	p, core := newPanel(t)
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := p.AddClient(ctx, "phone")
+	good := core.conf
+	svBefore, _ := p.Store.Server(ctx)
+
+	// an old core that does not know AWG 3.x keys
+	core.reject = func(conf string) bool { return conf != good && !strings.Contains(conf, "HeaderProtectionKey") }
+	in := setupInput()
+	in.Level = gen.Level10
+	_, _, err := p.UpdateServer(ctx, in)
+	var applyErr *ApplyError
+	if !errors.As(err, &applyErr) {
+		t.Fatalf("update with a rejected config: %v", err)
+	}
+	if sv, _ := p.Store.Server(ctx); sv.Obf != svBefore.Obf {
+		t.Fatal("level change survived the rollback")
+	}
+	if core.conf != good {
+		t.Fatal("previous config not restored")
+	}
+
+	// a rejected client add leaves no client behind
+	core.reject = func(conf string) bool { return strings.Count(conf, "[Peer]") > 1 }
+	if _, err := p.AddClient(ctx, "laptop"); !errors.As(err, &applyErr) {
+		t.Fatalf("add with a rejected config: %v", err)
+	}
+	if clients, _ := p.Store.Clients(ctx); len(clients) != 1 {
+		t.Fatalf("%d clients after a rejected add", len(clients))
+	}
+	if strings.Count(core.conf, "[Peer]") != 1 {
+		t.Fatal("rejected peer left in the config file")
+	}
+	core.reject = nil
+	if _, err := p.AddClient(ctx, "laptop"); err != nil {
+		t.Fatalf("add after the core accepts again: %v", err)
+	}
+	_ = id
+}
+
+func TestReissueClient(t *testing.T) {
+	ctx := context.Background()
+	p, core := newPanel(t)
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := p.AddClient(ctx, "phone")
+	before, _ := p.Store.Client(ctx, id)
+	if err := p.ReissueClient(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := p.Store.Client(ctx, id)
+	if after.Keys == before.Keys || after.PSK == before.PSK || after.IPackets[0] == before.IPackets[0] {
+		t.Fatal("reissue kept old secrets")
+	}
+	if after.Name != before.Name || after.Address != before.Address {
+		t.Fatal("reissue changed name or address")
+	}
+	if strings.Contains(core.conf, before.Keys.Public) || !strings.Contains(core.conf, after.Keys.Public) {
+		t.Fatal("server config still has the old key")
+	}
+}
+
+func TestClientPortRotation(t *testing.T) {
+	ctx := context.Background()
+	p, core := newPanel(t)
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := p.AddClient(ctx, "phone")
+	serverConf := core.conf
+
+	for _, bad := range []string{"5", "abc", "300-120", "10-100000"} {
+		if err := p.SetClientPortRotation(ctx, id, bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if err := p.SetClientPortRotation(ctx, id, " 120 - 300 "); err != nil {
+		t.Fatal(err)
+	}
+	_, conf, _ := p.ClientConfig(ctx, id)
+	if !strings.Contains(conf, "PortRotation = 120-300\n") {
+		t.Fatalf("client config lacks PortRotation:\n%s", conf)
+	}
+	if core.conf != serverConf {
+		t.Fatal("port rotation changed the server config")
+	}
+	if err := p.SetClientPortRotation(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, conf, _ = p.ClientConfig(ctx, id); strings.Contains(conf, "PortRotation") {
+		t.Fatal("PortRotation left after turning it off")
 	}
 }

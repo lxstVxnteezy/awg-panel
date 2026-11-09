@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/netip"
 	"path/filepath"
@@ -143,5 +144,78 @@ func TestServerSetting(t *testing.T) {
 	}
 	if a, _ := got.Address(); a.String() != "10.66.66.1/24" {
 		t.Fatalf("server address %s", a)
+	}
+}
+
+// A database created by the first release (schema 1 without user_version)
+// opens with the new code and keeps its clients.
+func TestMigrateFirstReleaseDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(migrations[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO clients(name, private_key, public_key, psk, address, created_at)
+		VALUES('old', 'priv', 'pub', 'psk', '10.66.66.2', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clients, err := s.Clients(ctx)
+	if err != nil || len(clients) != 1 || clients[0].Name != "old" || clients[0].PortRotation != "" {
+		t.Fatalf("clients after migration: %+v %v", clients, err)
+	}
+	var v int
+	s.db.QueryRow(`PRAGMA user_version`).Scan(&v)
+	if v != len(migrations) {
+		t.Fatalf("user_version %d, want %d", v, len(migrations))
+	}
+	s.Close()
+
+	// opening again is a no-op
+	if s2, err := Open(path); err != nil {
+		t.Fatalf("reopen: %v", err)
+	} else {
+		s2.Close()
+	}
+}
+
+func TestRefuseNewerSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new.db")
+	db, _ := sql.Open("sqlite", "file:"+path)
+	db.Exec(`PRAGMA user_version = 999`)
+	db.Close()
+	if _, err := Open(path); err == nil {
+		t.Fatal("database from a newer panel accepted")
+	}
+}
+
+func TestInTxRollsBack(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	boom := errors.New("boom")
+	err := s.InTx(ctx, func(s *Store) error {
+		if _, err := s.AddClient(ctx, Client{Name: "x", Keys: gen.NewKeyPair(), PSK: "p", Address: netip.MustParseAddr("10.0.0.2")}); err != nil {
+			return err
+		}
+		if c, _ := s.Clients(ctx); len(c) != 1 {
+			t.Error("client not visible inside the transaction")
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatal(err)
+	}
+	if c, _ := s.Clients(ctx); len(c) != 0 {
+		t.Fatal("rolled back client survived")
 	}
 }

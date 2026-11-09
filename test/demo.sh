@@ -72,6 +72,7 @@ for name in phone laptop tablet router grandma-tv; do
 	curlp -L -o /dev/null -d "name=$name" "${P}clients"
 done
 curlp -L -o /dev/null -d "" "${P}clients/3/disable" # tablet: disabled
+curlp -L -o /dev/null -d "fork=on&interval=120-300" "${P}clients/2/port-rotation" # laptop: on the fork
 curlp "${P}clients/1/config" >"$CRED_DIR/phone.conf"
 
 echo "== connecting the demo client as 'phone'"

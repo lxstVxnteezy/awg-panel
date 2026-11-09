@@ -22,7 +22,7 @@
     {{range .Clients}}
       <tr data-id="{{.ID}}" class="{{if not .Enabled}}disabled{{end}}">
         <td><span class="dot {{if online .}}on{{end}}" data-f="online"></span></td>
-        <td><a href="{{base}}clients/{{.ID}}">{{.Name}}</a>{{if not .Enabled}} <span class="tag">отключён</span>{{end}}</td>
+        <td><a href="{{base}}clients/{{.ID}}">{{.Name}}</a>{{if not .Enabled}} <span class="tag">отключён</span>{{end}}{{if .PortRotation}} <span class="tag">форк</span>{{end}}</td>
         <td><code>{{.Address}}</code></td>
         <td data-f="rx">{{bytes .RxTotal}}</td>
         <td data-f="tx">{{bytes .TxTotal}}</td>

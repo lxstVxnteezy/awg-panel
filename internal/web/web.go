@@ -433,12 +433,8 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	warns, err := s.p.Setup(r.Context(), parseServerForm(r))
 	if err != nil {
-		if _, serr := s.p.Store.Server(r.Context()); serr == nil {
-			// saved, but the interface did not come up
-			s.redirect(w, r, "server", flash{Err: "Сервер сохранён, но интерфейс не поднялся: " + err.Error(), Warns: warnStrings(warns)})
-			return
-		}
-		s.redirect(w, r, "setup", flash{Err: err.Error()})
+		// nothing was saved: the form can simply be sent again
+		s.redirect(w, r, "setup", flash{Err: err.Error(), Warns: warnStrings(warns)})
 		return
 	}
 	s.redirect(w, r, "", flash{OK: "Сервер настроен и запущен. Добавьте первого клиента.", Warns: warnStrings(warns)})
@@ -531,10 +527,6 @@ func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) addClient(w http.ResponseWriter, r *http.Request) {
 	id, err := s.p.AddClient(r.Context(), r.PostFormValue("name"))
 	if err != nil {
-		if id != 0 {
-			s.redirect(w, r, fmt.Sprintf("clients/%d", id), flash{Err: "Клиент создан, но не применён к интерфейсу: " + err.Error()})
-			return
-		}
 		s.redirect(w, r, "", flash{Err: err.Error()})
 		return
 	}
@@ -547,10 +539,11 @@ func pathID(r *http.Request) (int64, bool) {
 }
 
 type clientPageData struct {
-	Client  store.Client
-	Config  string
-	QR      bool
-	QRError string
+	Client          store.Client
+	Config          string
+	QR              bool
+	QRError         string
+	DefaultRotation string
 }
 
 // maxQRBytes is what a QR code can carry at the lowest error correction.
@@ -571,7 +564,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	d := clientPageData{Client: c, Config: conf, QR: len(conf) <= maxQRBytes}
+	d := clientPageData{Client: c, Config: conf, QR: len(conf) <= maxQRBytes, DefaultRotation: panel.DefaultPortRotation}
 	if !d.QR {
 		d.QRError = fmt.Sprintf("Конфиг (%d байт) не помещается в QR-код: его ограничение около %d байт, а I-пакеты занимают ~2,5 КБ каждый. Скачайте файл и импортируйте его в приложение.", len(conf), maxQRBytes)
 	}
@@ -648,6 +641,21 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 		err, msg = s.p.SetClientEnabled(ctx, id, false), "Клиент отключён."
 	case "delete":
 		err, msg, back = s.p.DeleteClient(ctx, id), "Клиент удалён.", ""
+	case "reissue":
+		err, msg = s.p.ReissueClient(ctx, id), "Конфиг перевыпущен: старый больше не работает. Передайте клиенту новый."
+	case "port-rotation":
+		rang := ""
+		if r.PostFormValue("fork") == "on" {
+			rang = r.PostFormValue("interval")
+			if strings.TrimSpace(rang) == "" {
+				rang = panel.DefaultPortRotation
+			}
+		}
+		err = s.p.SetClientPortRotation(ctx, id, rang)
+		msg = "Смена порта выключена: конфиг подходит для любых приложений."
+		if rang != "" {
+			msg = "Смена порта включена. Этот конфиг импортируется только в AmneziaWG lxst (форк)."
+		}
 	default:
 		http.NotFound(w, r)
 		return
