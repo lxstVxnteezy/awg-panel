@@ -1,4 +1,5 @@
-/* AMNEZIA LXST — deep space theme.
+/* AMNEZIA LXST — space themes: "black" (default, pure black void) and
+   "nebula" (violet and cyan). html[data-theme] is set by theme.js.
    The starfield is a <canvas id="space"> drawn by app.js; everything else
    is plain CSS. Motion is switched off for prefers-reduced-motion. */
 
@@ -19,6 +20,8 @@
   --warn: #ffc35a;
   --info: #6aa8ff;
   --accent: var(--cyan);
+  --glow: 94, 242, 255;          /* rgb of the main glow */
+  --glow2: 167, 123, 255;        /* rgb of the second glow */
   --grad: linear-gradient(120deg, var(--cyan), var(--violet) 55%, var(--pink), var(--cyan));
   --radius: 16px;
   color-scheme: dark;
@@ -32,8 +35,8 @@ body {
   color: var(--text);
   font: 15px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   background:
-    radial-gradient(1200px 700px at 85% -10%, rgba(167, 123, 255, 0.22), transparent 60%),
-    radial-gradient(900px 600px at -10% 110%, rgba(94, 242, 255, 0.14), transparent 60%),
+    radial-gradient(1200px 700px at 85% -10%, rgba(var(--glow2), 0.22), transparent 60%),
+    radial-gradient(900px 600px at -10% 110%, rgba(var(--glow), 0.14), transparent 60%),
     radial-gradient(700px 500px at 50% 50%, rgba(255, 106, 213, 0.06), transparent 70%),
     linear-gradient(180deg, var(--deep), var(--void));
   background-attachment: fixed;
@@ -45,14 +48,14 @@ body {
 .top, main { position: relative; z-index: 1; }
 
 a { color: var(--cyan); text-decoration: none; transition: color .2s, text-shadow .2s; }
-a:hover { color: #b9fbff; text-shadow: 0 0 12px rgba(94, 242, 255, .6); }
+a:hover { color: #b9fbff; text-shadow: 0 0 12px rgba(var(--glow), .6); }
 code {
   font: 13px ui-monospace, "Cascadia Code", Consolas, monospace;
-  background: rgba(94, 242, 255, .07);
-  border: 1px solid rgba(94, 242, 255, .14);
+  background: rgba(var(--glow), .07);
+  border: 1px solid rgba(var(--glow), .14);
   padding: 1px 6px; border-radius: 6px; word-break: break-all;
 }
-::selection { background: rgba(167, 123, 255, .45); }
+::selection { background: rgba(var(--glow2), .45); }
 
 /* ---------- header ---------- */
 .top {
@@ -70,15 +73,15 @@ code {
   background: var(--grad); background-size: 300% 100%;
   -webkit-background-clip: text; background-clip: text; color: transparent;
   animation: shimmer 10s linear infinite;
-  filter: drop-shadow(0 0 10px rgba(167, 123, 255, .35));
+  filter: drop-shadow(0 0 10px rgba(var(--glow2), .35));
 }
 .brand-name b { font-weight: 300; }
 
 /* a star with an orbiting planet next to the name */
 .orbit {
   position: relative; width: 30px; height: 30px; flex: none;
-  border-radius: 50%; border: 1px solid rgba(94, 242, 255, .35);
-  box-shadow: 0 0 14px rgba(94, 242, 255, .25) inset;
+  border-radius: 50%; border: 1px solid rgba(var(--glow), .35);
+  box-shadow: 0 0 14px rgba(var(--glow), .25) inset;
 }
 .orbit::before {
   content: ""; position: absolute; inset: 9px; border-radius: 50%;
@@ -98,8 +101,8 @@ nav a, nav button.link {
   transition: color .2s, background .2s, box-shadow .2s;
 }
 nav a:hover, nav button.link:hover {
-  color: var(--text); background: rgba(94, 242, 255, .08);
-  box-shadow: 0 0 0 1px var(--line-hi) inset, 0 0 18px rgba(94, 242, 255, .15);
+  color: var(--text); background: rgba(var(--glow), .08);
+  box-shadow: 0 0 0 1px var(--line-hi) inset, 0 0 18px rgba(var(--glow), .15);
   text-shadow: none;
 }
 
@@ -110,7 +113,7 @@ main { max-width: 1120px; margin: 28px auto 60px; padding: 0 18px; }
   --mx: 50%; --my: -20%;
   position: relative;
   background:
-    radial-gradient(420px circle at var(--mx) var(--my), rgba(94, 242, 255, .09), transparent 45%),
+    radial-gradient(420px circle at var(--mx) var(--my), rgba(var(--glow), .09), transparent 45%),
     var(--glass);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -122,12 +125,12 @@ main { max-width: 1120px; margin: 28px auto 60px; padding: 0 18px; }
 }
 .card::before {                /* glowing edge near the cursor */
   content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px;
-  background: radial-gradient(260px circle at var(--mx) var(--my), rgba(94, 242, 255, .75), rgba(167, 123, 255, .35) 40%, transparent 70%);
+  background: radial-gradient(260px circle at var(--mx) var(--my), rgba(var(--glow), .75), rgba(var(--glow2), .35) 40%, transparent 70%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor; mask-composite: exclude;
   opacity: 0; transition: opacity .3s; pointer-events: none;
 }
-.card:hover { border-color: var(--line-hi); box-shadow: 0 16px 50px rgba(0, 0, 0, .45), 0 0 40px rgba(94, 242, 255, .06); }
+.card:hover { border-color: var(--line-hi); box-shadow: 0 16px 50px rgba(0, 0, 0, .45), 0 0 40px rgba(var(--glow), .06); }
 .card:hover::before { opacity: 1; }
 main > .card:nth-of-type(2) { animation-delay: .06s; }
 main > .card:nth-of-type(3) { animation-delay: .12s; }
@@ -161,7 +164,7 @@ input, select, textarea {
 input:hover, select:hover, textarea:hover { border-color: var(--line-hi); }
 input:focus, select:focus, textarea:focus {
   outline: none; border-color: var(--cyan); background: rgba(6, 10, 28, .85);
-  box-shadow: 0 0 0 3px rgba(94, 242, 255, .15), 0 0 24px rgba(94, 242, 255, .12);
+  box-shadow: 0 0 0 3px rgba(var(--glow), .15), 0 0 24px rgba(var(--glow), .12);
 }
 input[readonly] { color: var(--muted); }
 select option { background: #0b0f26; }
@@ -180,12 +183,12 @@ button, .btn {
   color: #04121a;
   background: linear-gradient(120deg, var(--cyan), #8fb8ff 60%, var(--violet));
   background-size: 160% 100%; background-position: 0% 0;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .15) inset, 0 6px 20px rgba(94, 242, 255, .18);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .15) inset, 0 6px 20px rgba(var(--glow), .18);
   transition: background-position .4s, transform .15s, box-shadow .3s;
 }
 button:hover, .btn:hover {
   background-position: 100% 0; transform: translateY(-1px); text-shadow: none; color: #04121a;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .25) inset, 0 8px 30px rgba(94, 242, 255, .35), 0 0 40px rgba(167, 123, 255, .25);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .25) inset, 0 8px 30px rgba(var(--glow), .35), 0 0 40px rgba(var(--glow2), .25);
 }
 button:active, .btn:active { transform: translateY(1px) scale(.98); }
 button::after, .btn::after {    /* a sweep of light on hover */
@@ -225,13 +228,13 @@ table.clients { width: 100%; border-collapse: separate; border-spacing: 0; }
 table.clients th, table.clients td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 table.clients th { color: var(--muted); font-weight: 500; font-size: 12.5px; text-transform: uppercase; letter-spacing: .08em; }
 table.clients tbody tr { transition: background .25s; }
-table.clients tbody tr:hover { background: linear-gradient(90deg, rgba(94, 242, 255, .08), rgba(167, 123, 255, .05) 60%, transparent); }
+table.clients tbody tr:hover { background: linear-gradient(90deg, rgba(var(--glow), .08), rgba(var(--glow2), .05) 60%, transparent); }
 table.clients tbody tr:hover td:first-child { box-shadow: 2px 0 0 var(--cyan) inset; }
 tr.disabled td { opacity: .5; }
 .nowrap { white-space: nowrap; text-align: right; }
 .tag {
   font-size: 11.5px; padding: 1px 8px; border-radius: 999px; margin-left: 4px;
-  background: rgba(167, 123, 255, .14); color: #cdb8ff; border: 1px solid rgba(167, 123, 255, .3);
+  background: rgba(var(--glow2), .14); color: #cdb8ff; border: 1px solid rgba(var(--glow2), .3);
 }
 
 /* ---------- status dots ---------- */
@@ -257,7 +260,7 @@ details[open] summary { margin-bottom: 8px; }
 
 img.qr {
   width: 320px; max-width: 100%; background: #fff; padding: 12px; border-radius: 14px;
-  box-shadow: 0 0 0 1px var(--line-hi), 0 0 40px rgba(94, 242, 255, .25);
+  box-shadow: 0 0 0 1px var(--line-hi), 0 0 40px rgba(var(--glow), .25);
 }
 ol.steps { padding-left: 22px; }
 ol.steps li { margin-bottom: 7px; }
@@ -286,3 +289,79 @@ ol.steps li::marker { color: var(--cyan); font-weight: 700; }
 /* overflow:hidden moves the baseline to the bottom edge; keep buttons in line */
 button, .btn { vertical-align: middle; }
 .nowrap form.inline { margin-left: 4px; }
+
+/* ---------- theme switch ---------- */
+.theme-toggle {
+  flex: none; width: 34px; height: 34px; padding: 0; margin-left: 4px;
+  border-radius: 50%; font-size: 15px; line-height: 34px; text-align: center;
+  color: var(--text); background: rgba(var(--glow), .06);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.theme-toggle:hover { color: var(--text); background: rgba(var(--glow), .14); box-shadow: 0 0 0 1px var(--line-hi) inset, 0 0 18px rgba(var(--glow), .25); }
+.theme-toggle::after { display: none; }
+.top .theme-toggle:only-child, .top > .theme-toggle { margin-left: auto; }
+
+/* ================= BLACK SPACE ================= */
+html[data-theme="black"] {
+  --void: #000;
+  --deep: #000;
+  --glass: rgba(8, 8, 10, .72);
+  --line: rgba(255, 255, 255, .08);
+  --line-hi: rgba(255, 255, 255, .26);
+  --text: #f2f3f5;
+  --muted: #8b8e96;
+  --cyan: #eef1f6;
+  --violet: #9aa0ad;
+  --pink: #ffffff;
+  --gold: #fff3d6;
+  --glow: 255, 255, 255;
+  --glow2: 200, 205, 215;
+  --grad: linear-gradient(120deg, #ffffff, #8d93a0 30%, #ffffff 55%, #6f7480 80%, #ffffff);
+}
+html[data-theme="black"] body {
+  background:
+    radial-gradient(900px 600px at 80% -15%, rgba(255, 255, 255, .035), transparent 60%),
+    radial-gradient(800px 500px at 0% 120%, rgba(255, 255, 255, .025), transparent 60%),
+    #000;
+}
+html[data-theme="black"] .top { background: linear-gradient(180deg, rgba(0, 0, 0, .92), rgba(0, 0, 0, .55)); }
+html[data-theme="black"] h1 { background: linear-gradient(90deg, #fff, #a9adb7); -webkit-background-clip: text; background-clip: text; }
+html[data-theme="black"] h2 { color: #e4e6ea; }
+html[data-theme="black"] h2::before { background: #fff; box-shadow: 0 0 10px rgba(255, 255, 255, .8); }
+html[data-theme="black"] .brand-name { filter: drop-shadow(0 0 8px rgba(255, 255, 255, .25)); }
+html[data-theme="black"] .orbit { border-color: rgba(255, 255, 255, .25); }
+html[data-theme="black"] .orbit::before {      /* a black hole with a bright ring */
+  background: radial-gradient(circle, #000 52%, #fff 58%, rgba(255, 240, 210, .6) 68%, transparent 75%);
+  box-shadow: 0 0 14px rgba(255, 255, 255, .55);
+}
+html[data-theme="black"] .orbit::after { background: #fff; box-shadow: 0 0 8px #fff; }
+html[data-theme="black"] label { color: #c4c7ce; }
+html[data-theme="black"] input, html[data-theme="black"] select, html[data-theme="black"] textarea { background: rgba(0, 0, 0, .7); }
+html[data-theme="black"] select option { background: #0a0a0c; }
+html[data-theme="black"] a:hover { color: #fff; }
+html[data-theme="black"] button, html[data-theme="black"] .btn {
+  color: #000;
+  background: linear-gradient(120deg, #ffffff, #c9ccd3 50%, #ffffff);
+  background-size: 200% 100%;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .3) inset, 0 4px 18px rgba(255, 255, 255, .08);
+}
+html[data-theme="black"] button:hover, html[data-theme="black"] .btn:hover {
+  color: #000;
+  box-shadow: 0 0 0 1px #fff inset, 0 6px 26px rgba(255, 255, 255, .22), 0 0 40px rgba(255, 255, 255, .12);
+}
+html[data-theme="black"] button::after, html[data-theme="black"] .btn::after {
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .9), transparent);
+}
+html[data-theme="black"] button.danger { color: #fff; background: linear-gradient(120deg, #b3203c, #ff3d5e); }
+html[data-theme="black"] button.link, html[data-theme="black"] .theme-toggle { color: var(--muted); background: none; }
+html[data-theme="black"] .theme-toggle { box-shadow: 0 0 0 1px var(--line) inset; }
+html[data-theme="black"] .theme-toggle:hover, html[data-theme="black"] nav button.link:hover { color: #fff; }
+html[data-theme="black"] .tag { background: rgba(255, 255, 255, .06); color: #c8cbd2; border-color: rgba(255, 255, 255, .16); }
+html[data-theme="black"] code { color: #e6e8ec; }
+html[data-theme="black"] textarea.sublink { color: #fff; }
+html[data-theme="black"] .ripple { background: rgba(0, 0, 0, .25); }
+html[data-theme="black"] .stage { background: rgba(0, 0, 0, .55); }
+html[data-theme="black"] ::selection { background: rgba(255, 255, 255, .25); }
+html[data-theme="black"] nav button.link { box-shadow: none; }
+html[data-theme="black"] nav button.link:hover { box-shadow: 0 0 0 1px var(--line-hi) inset, 0 0 18px rgba(var(--glow), .15); background: rgba(var(--glow), .08); }
+[hidden] { display: none !important; }

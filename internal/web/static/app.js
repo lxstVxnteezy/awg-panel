@@ -26,6 +26,20 @@ document.addEventListener("click", async (e) => {
   }
 });
 
+// ---------- theme switch ----------
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === "nebula" ? "nebula" : "black";
+}
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest || !e.target.closest("[data-theme-toggle]")) return;
+  const next = currentTheme() === "black" ? "nebula" : "black";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("awgp-theme", next); } catch {}
+  document.dispatchEvent(new CustomEvent("awgp-theme"));
+});
+
 // ---------- live stats on the clients page ----------
 
 (function liveStats() {
@@ -86,12 +100,29 @@ document.addEventListener("pointerdown", (e) => {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  const COLORS = [
-    [255, 255, 255], [255, 255, 255], [255, 255, 255],
-    [190, 220, 255], [170, 200, 255],   // blue giants
-    [255, 225, 170],                    // gold
-    [255, 190, 235],                    // pink
-  ];
+  const PALETTES = {
+    nebula: {
+      stars: [
+        [255, 255, 255], [255, 255, 255], [255, 255, 255],
+        [190, 220, 255], [170, 200, 255],   // blue giants
+        [255, 225, 170],                    // gold
+        [255, 190, 235],                    // pink
+      ],
+      link: "140,230,255",
+      tail: "150,230,255",
+    },
+    black: {
+      stars: [
+        [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255],
+        [225, 232, 255],                    // faint blue-white
+        [255, 244, 225],                    // faint warm
+      ],
+      link: "255,255,255",
+      tail: "255,255,255",
+    },
+  };
+  let pal = PALETTES[currentTheme()];
+  let COLORS = pal.stars;
   let w = 0, h = 0, dpr = 1;
   let stars = [];
   let sparks = [];      // particles from the cursor and clicks
@@ -120,8 +151,21 @@ document.addEventListener("pointerdown", (e) => {
         flare: 0,                                     // brightened by the cursor
       };
     });
+    recolor();
     if (reduceMotion) draw(0);
   }
+
+  // the black theme is sparser and dimmer; the nebula one is colourful
+  function recolor() {
+    pal = PALETTES[currentTheme()];
+    COLORS = pal.stars;
+    const black = currentTheme() === "black";
+    for (const s of stars) {
+      s.c = COLORS[(Math.random() * COLORS.length) | 0];
+      s.base = (0.35 + Math.random() * 0.55) * (black ? 0.85 : 1);
+    }
+  }
+  document.addEventListener("awgp-theme", () => { recolor(); if (reduceMotion) draw(0); });
 
   window.addEventListener("resize", resize);
   window.addEventListener("pointermove", (e) => {
@@ -233,7 +277,7 @@ document.addEventListener("pointerdown", (e) => {
           const d = Math.hypot(near[i].x - near[j].x, near[i].y - near[j].y);
           if (d > 95) continue;
           const a = Math.min(near[i].f, near[j].f) * (1 - d / 95) * 0.8;
-          ctx.strokeStyle = `rgba(140,230,255,${a})`;
+          ctx.strokeStyle = `rgba(${pal.link},${a})`;
           ctx.beginPath();
           ctx.moveTo(near[i].x, near[i].y);
           ctx.lineTo(near[j].x, near[j].y);
@@ -254,8 +298,8 @@ document.addEventListener("pointerdown", (e) => {
         m.x += m.vx; m.y += m.vy; m.life -= 0.012;
         const tail = ctx.createLinearGradient(m.x, m.y, m.x - m.vx * 14, m.y - m.vy * 14);
         tail.addColorStop(0, `rgba(255,255,255,${m.life})`);
-        tail.addColorStop(0.3, `rgba(150,230,255,${m.life * 0.5})`);
-        tail.addColorStop(1, "rgba(150,230,255,0)");
+        tail.addColorStop(0.3, `rgba(${pal.tail},${m.life * 0.5})`);
+        tail.addColorStop(1, `rgba(${pal.tail},0)`);
         ctx.strokeStyle = tail;
         ctx.lineWidth = 1.6;
         ctx.beginPath();

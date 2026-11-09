@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · AMNEZIA LXST</title>
+<script src="{{base}}static/theme.js"></script>
 <link rel="stylesheet" href="{{base}}static/style.css">
 <script src="{{base}}static/app.js" defer></script>
 </head>
@@ -17,7 +18,10 @@
     <a href="{{base}}server">Сервер</a>
     <a href="{{base}}account">Аккаунт</a>
     <form method="post" action="{{base}}logout" class="inline"><button class="link">Выйти</button></form>
+    <button type="button" class="theme-toggle" data-theme-toggle title="Сменить тему: чёрный космос / туманность" aria-label="Сменить тему">◐</button>
   </nav>
+  {{else}}
+  <button type="button" class="theme-toggle" data-theme-toggle title="Сменить тему: чёрный космос / туманность" aria-label="Сменить тему">◐</button>
   {{end}}
 </header>
 <main>
