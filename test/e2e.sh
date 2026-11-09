@@ -30,6 +30,14 @@ WIN_WORK=$(cd "$WORK" && pwd -W 2>/dev/null || pwd)
 echo "== building awg-panel for linux"
 (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$WIN_WORK/awg-panel" ./cmd/awg-panel)
 cp "$ROOT/scripts/install.sh" "$WORK/install.sh"
+# the fork core from a local checkout (FORK_SRC), so unpushed changes are tested
+FORK_SRC=${FORK_SRC:-$ROOT/../amneziawg-go}
+CORE_ARGS=()
+if [ "$CORE" = go-fork ] && [ -d "$FORK_SRC" ]; then
+	echo "== building the fork core from $FORK_SRC"
+	(cd "$FORK_SRC" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$WIN_WORK/amneziawg-go" .)
+	CORE_ARGS=(--core-binary /mnt/e2e/amneziawg-go)
+fi
 
 docker network create "$NET" >/dev/null
 run() { # name
@@ -41,13 +49,15 @@ run "$SRV"
 run "$CLI"
 
 echo "== installing server (core: $CORE)"
-docker exec "$SRV" bash /mnt/e2e/install.sh --core "$CORE" --panel-binary /mnt/e2e/awg-panel --panel-port 8080 | tee "$WORK/install.log"
+docker exec "$SRV" bash /mnt/e2e/install.sh --core "$CORE" "${CORE_ARGS[@]}" --panel-binary /mnt/e2e/awg-panel --panel-port 8080 | tee "$WORK/install.log"
 PASS=$(sed -n 's/^Password: //p' "$WORK/install.log")
 BASE=$(sed -n 's#^Panel: *https://[^/]*\(/.*\)#\1#p' "$WORK/install.log")
 grep -q '^TLS: .*SHA-256' "$WORK/install.log" || { echo "no TLS fingerprint in installer output"; exit 1; }
 [ -n "$PASS" ] && [ -n "$BASE" ] || { echo "no credentials in installer output"; exit 1; }
 
 echo "== starting the panel"
+# poll the core every 3 s instead of 30 s, so diagnostics react quickly
+docker exec "$SRV" bash -c "jq '.stats_interval_sec = 3' /etc/awg-panel/panel.json >/tmp/p && mv /tmp/p /etc/awg-panel/panel.json"
 docker exec -d "$SRV" bash -c 'set -a; . /etc/default/awg-panel; exec awg-panel serve >/var/log/awg-panel.log 2>&1'
 sleep 2
 
@@ -100,6 +110,46 @@ done
 [ "$back" = 1 ] || { echo "re-enabled client cannot connect"; exit 1; }
 echo "reconnected after ~$((i * 2)) s"
 
+# wait_stage <client id> <text>: the client page shows the stage within 60 s
+wait_stage() {
+	for i in $(seq 1 30); do
+		if curlp "${P}clients/$1" | grep -q "$2"; then echo "client $1: $2"; return 0; fi
+		sleep 2
+	done
+	echo "client $1: stage '$2' not shown; page says:"
+	curlp "${P}clients/$1" | sed -n 's#.*<div class="stage [a-z]*">\s*##p;s#.*<b>\(.*\)</b>#\1#p' | head -3
+	return 1
+}
+
+if [ "$CORE" = go-fork ]; then
+	echo "== diagnostics: healthy client"
+	docker exec "$CLI" ping -c 2 -W 2 10.66.66.1 >/dev/null
+	wait_stage 1 "Соединение работает"
+
+	echo "== diagnostics: the server's answers do not reach a new client"
+	curlp -L -o /dev/null -d "name=e2e-blocked" "${P}clients"
+	CLI_IP=$(docker exec "$CLI" hostname -I | awk '{print $1}')
+	docker exec "$SRV" iptables -I OUTPUT -p udp -d "$CLI_IP" -j DROP
+	curlp "${P}clients/2/config" | sed -e '/^DNS = /d' -e 's#^AllowedIPs = .*#AllowedIPs = 10.66.66.1/32#' -e '/^\[Interface\]/a Table = off' >"$WORK/e2e1.conf"
+	docker cp "$WIN_WORK/e2e1.conf" "$CLI:/etc/amnezia/amneziawg/e2e1.conf"
+	docker exec "$CLI" bash -c 'chmod 600 /etc/amnezia/amneziawg/e2e1.conf && WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick up e2e1 >/dev/null 2>&1'
+	wait_stage 2 "Ответ сервера не доходит до клиента"
+	docker exec "$CLI" bash -c 'WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick down e2e1 >/dev/null 2>&1'
+	docker exec "$SRV" iptables -D OUTPUT -p udp -d "$CLI_IP" -j DROP
+
+	echo "== diagnostics: a client keeps an outdated config"
+	curlp -L -o /dev/null -d "" "${P}clients/1/reissue"
+	docker exec -d "$CLI" ping -i 1 -c 60 10.66.66.1
+	wait_stage 1 "но с чужими ключами"
+	curlp "${P}diagnostics" | grep -q "неизвестным ключом\|Неопознанные источники" || { echo "diagnostics page broken"; exit 1; }
+
+	# give client 1 its new config back for the steps below
+	curlp "${P}clients/1/config" | sed -e 's#^AllowedIPs = .*#AllowedIPs = 10.66.66.0/24#' -e '/^DNS = /d' >"$WORK/e2e0.conf"
+	docker cp "$WIN_WORK/e2e0.conf" "$CLI:/etc/amnezia/amneziawg/e2e0.conf"
+	docker exec "$CLI" bash -c 'export WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go; awg-quick down e2e0 >/dev/null 2>&1; awg-quick up e2e0 >/dev/null 2>&1'
+	docker exec "$CLI" ping -c 3 -W 3 10.66.66.1 >/dev/null || { echo "client 1 does not work with the reissued config"; exit 1; }
+fi
+
 echo "== subscription link: a stranger downloads the config"
 LINK=$(curlp -L -d "" "${P}clients/1/sub-new" | sed -n 's#.*<textarea class="sublink" readonly rows="2">\([^<]*\)<.*#\1#p' | tr -d ' ')
 [ -n "$LINK" ] || { echo "no link on the client page"; exit 1; }
@@ -107,7 +157,7 @@ case "$LINK" in *"$BASE"*) echo "link reveals the admin path"; exit 1 ;; esac
 docker exec "$SRV" curl -fsSk "$LINK/config" | grep -q '^\[Interface\]' || { echo "link does not give the config"; exit 1; }
 
 echo "== update: backup, new binary, data kept"
-docker exec "$SRV" bash /mnt/e2e/install.sh --update --core "$CORE" --panel-binary /mnt/e2e/awg-panel >/dev/null
+docker exec "$SRV" bash /mnt/e2e/install.sh --update --core "$CORE" "${CORE_ARGS[@]}" --panel-binary /mnt/e2e/awg-panel >/dev/null
 docker exec "$SRV" bash -c 'ls /var/lib/awg-panel/backups/panel-*.db' >/dev/null || { echo "no backup after update"; exit 1; }
 docker exec "$SRV" pkill -x awg-panel || true
 sleep 1

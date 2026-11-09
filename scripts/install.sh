@@ -4,6 +4,8 @@
 #   sudo bash install.sh [--core kernel|go|go-fork] [--panel-binary PATH]
 #                        [--panel-port N] [--panel-no-tls] [--no-panel] [--update]
 #
+#   --core-binary PATH  install this amneziawg-go build instead of building
+#              one (go / go-fork cores; for development and offline servers)
 #   --update   on an installed server: back up the database, rebuild tools
 #              and core, replace the panel, restart the panel and the
 #              interface (clients reconnect within seconds)
@@ -19,6 +21,7 @@ set -euo pipefail
 
 CORE=go-fork
 PANEL_BINARY=""
+CORE_BINARY=""
 PANEL_PORT=""
 INSTALL_PANEL=1
 UPDATE=0
@@ -37,6 +40,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--core) CORE="$2"; shift 2 ;;
 	--panel-binary) PANEL_BINARY="$2"; shift 2 ;;
+	--core-binary) CORE_BINARY="$2"; shift 2 ;;
 	--panel-port) PANEL_PORT="$2"; shift 2 ;;
 	--no-panel) INSTALL_PANEL=0; shift ;;
 	--panel-no-tls) PANEL_NO_TLS=1; shift ;;
@@ -125,10 +129,15 @@ install_kernel_core() {
 
 install_go_core() {
 	local repo=$1 name=$2
-	install_go
-	log "Building $name"
-	fetch "$repo" "$SRC/$name"
-	(cd "$SRC/$name" && PATH=/usr/local/go/bin:$PATH CGO_ENABLED=0 go build -trimpath -o /usr/local/bin/amneziawg-go .)
+	if [ -n "$CORE_BINARY" ]; then
+		log "Installing $name from $CORE_BINARY"
+		install -m 0755 "$CORE_BINARY" /usr/local/bin/amneziawg-go
+	else
+		install_go
+		log "Building $name"
+		fetch "$repo" "$SRC/$name"
+		(cd "$SRC/$name" && PATH=/usr/local/go/bin:$PATH CGO_ENABLED=0 go build -trimpath -o /usr/local/bin/amneziawg-go .)
+	fi
 	# awg-quick tries the kernel module first; make it use userspace
 	install -d /etc/systemd/system/awg-quick@.service.d
 	cat >/etc/systemd/system/awg-quick@.service.d/userspace.conf <<-EOF

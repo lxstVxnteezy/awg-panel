@@ -29,9 +29,10 @@ func (f *fakeCore) rejected() error {
 	return nil
 }
 
-func (f *fakeCore) ReadConfig() (string, error) { return f.conf, nil }
-func (f *fakeCore) WriteConfig(c string) error  { f.conf = c; return nil }
-func (f *fakeCore) IsUp(context.Context) bool   { return f.up }
+func (f *fakeCore) Diag(context.Context) (*awg.Diag, error) { return nil, awg.ErrNoDiag }
+func (f *fakeCore) ReadConfig() (string, error)             { return f.conf, nil }
+func (f *fakeCore) WriteConfig(c string) error              { f.conf = c; return nil }
+func (f *fakeCore) IsUp(context.Context) bool               { return f.up }
 func (f *fakeCore) Up(context.Context) error {
 	f.up = true
 	f.actions = append(f.actions, "up")

@@ -42,6 +42,8 @@ type Config struct {
 	TLSKey    string `json:"tls_key,omitempty"`
 	Interface string `json:"interface"` // awg0
 	ConfDir   string `json:"conf_dir"`  // /etc/amnezia/amneziawg
+	// StatsIntervalSec is how often counters are polled (default 30).
+	StatsIntervalSec int `json:"stats_interval_sec,omitempty"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -133,7 +135,11 @@ func serve(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go p.CollectStats(ctx, 30*time.Second)
+	interval := 30 * time.Second
+	if cfg.StatsIntervalSec > 0 {
+		interval = time.Duration(cfg.StatsIntervalSec) * time.Second
+	}
+	go p.CollectStats(ctx, interval)
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,

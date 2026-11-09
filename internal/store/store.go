@@ -78,6 +78,17 @@ CREATE TABLE IF NOT EXISTS clients (
 	// 3: subscription links: a client fetches its own config by token
 	`ALTER TABLE clients ADD COLUMN sub_token TEXT NOT NULL DEFAULT '';
 	CREATE UNIQUE INDEX clients_sub_token ON clients(sub_token) WHERE sub_token != '';`,
+	// 4: diagnostic samples of the core's counters, kept for a day
+	`CREATE TABLE client_samples (
+		client_id      INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+		at             INTEGER NOT NULL,
+		rx             INTEGER NOT NULL,
+		tx             INTEGER NOT NULL,
+		inits          INTEGER NOT NULL,
+		last_transport INTEGER NOT NULL,
+		session_start  INTEGER NOT NULL
+	);
+	CREATE INDEX client_samples_client_at ON client_samples(client_id, at);`,
 }
 
 func migrate(db *sql.DB) error {
@@ -466,7 +477,7 @@ func (s *Store) SetClientKeys(ctx context.Context, id int64, keys gen.KeyPair, p
 		return err
 	}
 	return s.exec1(ctx, `UPDATE clients SET private_key = ?, public_key = ?, psk = ?, ipackets = ?,
-		rx_last = 0, tx_last = 0, last_handshake = 0, endpoint = '' WHERE id = ?`,
+		rx_last = 0, tx_last = 0, last_handshake = 0 WHERE id = ?`, // endpoint stays: diagnostics match the old config's packets by it
 		keys.Private, keys.Public, psk, string(ipk), id)
 }
 
@@ -534,4 +545,64 @@ func (s *Store) updateStats(ctx context.Context, stats []PeerStat) error {
 func (s *Store) ResetCounterBaseline(ctx context.Context) error {
 	_, err := s.q.ExecContext(ctx, `UPDATE clients SET rx_last = 0, tx_last = 0`)
 	return err
+}
+
+// Sample is one reading of a client's core counters (raw, not totals).
+type Sample struct {
+	ClientID      int64
+	At            time.Time
+	Rx, Tx        int64
+	Inits         int64
+	LastTransport time.Time
+	SessionStart  time.Time
+}
+
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+
+func timeOrZero(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(n, 0)
+}
+
+// AddSamples stores readings and forgets the ones older than keep.
+func (s *Store) AddSamples(ctx context.Context, samples []Sample, keep time.Duration) error {
+	return s.InTx(ctx, func(s *Store) error {
+		for _, x := range samples {
+			if _, err := s.q.ExecContext(ctx, `INSERT INTO client_samples(client_id, at, rx, tx, inits, last_transport, session_start)
+				VALUES(?, ?, ?, ?, ?, ?, ?)`, x.ClientID, x.At.Unix(), x.Rx, x.Tx, x.Inits,
+				unixOrZero(x.LastTransport), unixOrZero(x.SessionStart)); err != nil {
+				return err
+			}
+		}
+		_, err := s.q.ExecContext(ctx, `DELETE FROM client_samples WHERE at < ?`, time.Now().Add(-keep).Unix())
+		return err
+	})
+}
+
+// Samples returns a client's readings since a time, oldest first.
+func (s *Store) Samples(ctx context.Context, clientID int64, since time.Time) ([]Sample, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT at, rx, tx, inits, last_transport, session_start FROM client_samples
+		WHERE client_id = ? AND at >= ? ORDER BY at`, clientID, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Sample
+	for rows.Next() {
+		var at, lt, ss int64
+		x := Sample{ClientID: clientID}
+		if err := rows.Scan(&at, &x.Rx, &x.Tx, &x.Inits, &lt, &ss); err != nil {
+			return nil, err
+		}
+		x.At, x.LastTransport, x.SessionStart = time.Unix(at, 0), timeOrZero(lt), timeOrZero(ss)
+		out = append(out, x)
+	}
+	return out, rows.Err()
 }

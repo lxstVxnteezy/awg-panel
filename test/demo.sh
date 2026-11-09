@@ -38,6 +38,12 @@ WIN_WORK=$(cd "$WORK" && pwd -W 2>/dev/null || pwd)
 echo "== building awg-panel"
 (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$WIN_WORK/awg-panel" ./cmd/awg-panel)
 cp "$ROOT/scripts/install.sh" "$WORK/install.sh"
+FORK_SRC=${FORK_SRC:-$ROOT/../amneziawg-go}
+CORE_ARGS=()
+if [ -d "$FORK_SRC" ]; then
+	(cd "$FORK_SRC" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$WIN_WORK/amneziawg-go" .)
+	CORE_ARGS=(--core-binary /opt/demo/amneziawg-go)
+fi
 
 docker network create "$NET" >/dev/null
 docker run -d --name "$SRV" --hostname "$SRV" --network "$NET" -p "127.0.0.1:$PORT:8080" \
@@ -51,7 +57,7 @@ docker cp "$WIN_WORK/install.sh" "$CLI:/opt/install.sh"
 rm -rf "$WORK"
 
 echo "== installing the server (a few minutes)"
-docker exec "$SRV" bash /opt/demo/install.sh --core go-fork --panel-binary /opt/demo/awg-panel --panel-port 8080 --panel-no-tls >/dev/null
+docker exec "$SRV" bash /opt/demo/install.sh --core go-fork "${CORE_ARGS[@]}" --panel-binary /opt/demo/awg-panel --panel-port 8080 --panel-no-tls >/dev/null
 # fixed path and the demo password
 docker exec "$SRV" bash -c "jq '.base_path = \"$BASE\" | .listen = \"0.0.0.0:8080\"' /etc/awg-panel/panel.json >/tmp/p && mv /tmp/p /etc/awg-panel/panel.json"
 printf '%s\n' "$PASS" | docker exec -i "$SRV" awg-panel passwd -stdin >/dev/null
@@ -74,6 +80,7 @@ done
 curlp -L -o /dev/null -d "" "${P}clients/3/disable" # tablet: disabled
 curlp -L -o /dev/null -d "fork=on&interval=120-300" "${P}clients/2/port-rotation" # laptop: on the fork
 curlp "${P}clients/1/config" >"$CRED_DIR/phone.conf"
+curlp "${P}clients/4/config" >"$CRED_DIR/router.conf"
 
 echo "== connecting the demo client as 'phone'"
 wait "$CLI_PID"
@@ -84,6 +91,14 @@ rm -f "$CRED_DIR/demo0.conf"
 docker exec "$CLI" bash -c 'chmod 600 /etc/amnezia/amneziawg/demo0.conf && WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick up demo0 >/dev/null 2>&1'
 # steady background traffic: a ping every second with a 1 KB payload
 docker exec -d "$CLI" bash -c 'exec ping -i 1 -s 1000 10.66.66.1 >/dev/null'
+
+echo "== 'router' keeps an outdated config (diagnostics demo)"
+sed -e 's#^AllowedIPs = .*#AllowedIPs = 10.66.66.1/32#' -e '/^DNS = /d' -e '/^\[Interface\]/a Table = off' "$CRED_DIR/router.conf" >"$CRED_DIR/demo1.conf"
+docker cp "$(cd "$CRED_DIR" && pwd -W 2>/dev/null || pwd)/demo1.conf" "$CLI:/etc/amnezia/amneziawg/demo1.conf"
+rm -f "$CRED_DIR/demo1.conf" "$CRED_DIR/router.conf"
+docker exec "$CLI" bash -c 'chmod 600 /etc/amnezia/amneziawg/demo1.conf && WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick up demo1 >/dev/null 2>&1'
+sleep 3
+curlp -L -o /dev/null -d "" "${P}clients/4/reissue"
 docker exec "$CLI" ping -c 2 -W 3 10.66.66.1 >/dev/null && echo "tunnel up"
 
 echo

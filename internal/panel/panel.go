@@ -30,6 +30,8 @@ type Core interface {
 	Sync(ctx context.Context) error
 	Dump(ctx context.Context) ([]store.PeerStat, error)
 	Detect(ctx context.Context) awg.CoreInfo
+	// Diag returns awg.ErrNoDiag when the core has no stage counters
+	Diag(ctx context.Context) (*awg.Diag, error)
 }
 
 type Panel struct {
@@ -528,7 +530,10 @@ func (p *Panel) collectOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return p.Store.UpdateStats(ctx, stats)
+	if err := p.Store.UpdateStats(ctx, stats); err != nil {
+		return err
+	}
+	return p.collectDiag(ctx)
 }
 
 // Online reports whether a handshake happened recently: WireGuard

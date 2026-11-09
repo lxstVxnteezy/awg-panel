@@ -21,6 +21,22 @@
 </section>
 
 <section class="card">
+  <h2>Диагностика</h2>
+  {{with .Diag.Stage}}
+  <div class="stage {{.Level}}">
+    <b>{{.Title}}</b>
+    <p>{{.Detail}}</p>
+    {{if .Evidence}}<ul>{{range .Evidence}}<li>{{.}}</li>{{end}}</ul>{{end}}
+  </div>
+  {{end}}
+  <details>
+    <summary>Отчёт для чата или issue (без ключей, адреса скрыты)</summary>
+    <textarea class="report" readonly rows="9">{{.Diag.Report}}</textarea>
+    <button type="button" data-copy=".report">Скопировать отчёт</button>
+  </details>
+</section>
+
+<section class="card">
   <h2>Ссылка для клиента</h2>
   {{if .SubLink}}
     <p>По этой ссылке человек сам скачает свой конфиг, без доступа к панели:</p>

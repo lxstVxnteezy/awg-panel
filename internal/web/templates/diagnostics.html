@@ -1,0 +1,46 @@
+{{define "content"}}
+{{with .Data}}
+<section class="card">
+  <h1>Диагностика</h1>
+  <p class="muted">Где ломается соединение каждого клиента, с точки зрения сервера. Ядро: <b>{{.Core}}</b>.</p>
+  {{if not .Available}}
+  <div class="msg warn">Ядро не отдаёт счётчики стадий (модуль ядра или официальный amneziawg-go). Видно только время хендшейка.
+    Полная диагностика — с ядром из форка: <code>install.sh --update --core go-fork</code>.</div>
+  {{end}}
+  {{if not .Up}}<div class="msg warn">Интерфейс остановлен — счётчики недоступны.</div>{{end}}
+  <p class="muted">Счётчики ядра обнуляются при перезапуске интерфейса.</p>
+  {{if .Rows}}
+  <table class="clients diag">
+    <thead><tr><th></th><th>Клиент</th><th>Стадия</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+      <tr>
+        <td><span class="dot stage-{{.Stage.Level}}"></span></td>
+        <td><a href="{{base}}clients/{{.Client.ID}}">{{.Client.Name}}</a></td>
+        <td><b>{{.Stage.Title}}</b>{{if ne .Stage.Level "ok"}}<br><small>{{.Stage.Detail}}</small>{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">Клиентов пока нет.</p>{{end}}
+</section>
+
+{{if .Available}}
+<section class="card">
+  <h2>Неопознанные источники</h2>
+  <p class="muted">Адреса за последние 15 минут, от которых приходило что-то кроме рабочего AWG и которые не совпадают с адресом ни одного работающего клиента.
+    Хендшейки с неизвестным ключом обычно означают клиента со старым конфигом.</p>
+  {{if .Foreign}}
+  <table class="clients">
+    <thead><tr><th>Адрес</th><th>Нераспознанных</th><th>Неверных хендшейков</th><th>По неизвестной сессии</th><th>Объём</th><th>Последний</th><th>Что это</th></tr></thead>
+    <tbody>
+    {{range .Foreign}}
+      <tr><td><code>{{.IP}}</code></td><td>{{.Unknown}}</td><td>{{.Invalid}}</td><td>{{.Stale}}</td><td>{{bytes (int64 .Bytes)}}</td><td>{{ago .Last}}</td><td class="muted">{{.Kind}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">Ничего подозрительного.</p>{{end}}
+</section>
+{{end}}
+{{end}}
+{{end}}

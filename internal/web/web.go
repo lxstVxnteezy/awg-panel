@@ -61,12 +61,13 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 	funcs := template.FuncMap{
 		"base":  func() string { return s.base },
 		"bytes": humanBytes,
+		"int64": func(n uint64) int64 { return int64(n) },
 		"ago":   func(t time.Time) string { return ago(s.now(), t) },
 		"online": func(c store.Client) bool {
 			return panel.Online(c, s.now())
 		},
 	}
-	for _, page := range []string{"login", "setup", "clients", "client", "server", "account"} {
+	for _, page := range []string{"login", "setup", "clients", "client", "server", "account", "diagnostics"} {
 		t, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("template %s: %w", page, err)
@@ -107,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+b+"server", s.auth(s.serverPage))
 	mux.HandleFunc("POST "+b+"server", s.auth(s.updateServer))
 	mux.HandleFunc("POST "+b+"server/{action}", s.auth(s.serverAction))
+	mux.HandleFunc("GET "+b+"diagnostics", s.auth(s.diagnosticsPage))
 	mux.HandleFunc("GET "+b+"account", s.auth(s.accountPage))
 	mux.HandleFunc("POST "+b+"account", s.auth(s.changePassword))
 	mux.HandleFunc("GET "+b+"api/clients", s.auth(s.apiClients))
@@ -564,6 +566,7 @@ type clientPageData struct {
 	QRError         string
 	DefaultRotation string
 	SubLink         string // full URL, "" if the client has none
+	Diag            panel.ClientDiag
 }
 
 // maxQRBytes is what a QR code can carry at the lowest error correction.
@@ -588,6 +591,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 	if c.SubToken != "" {
 		d.SubLink = s.subURL(r, c.SubToken)
 	}
+	d.Diag = s.p.DiagnoseClient(r.Context(), c)
 	if !d.QR {
 		d.QRError = fmt.Sprintf("Конфиг (%d байт) не помещается в QR-код: его ограничение около %d байт, а I-пакеты занимают ~2,5 КБ каждый. Скачайте файл и импортируйте его в приложение.", len(conf), maxQRBytes)
 	}
@@ -879,4 +883,40 @@ func (s *Server) subscriptionQR(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Write(png)
+}
+
+// ---- diagnostics ----
+
+type diagRow struct {
+	Client store.Client
+	Stage  panel.Stage
+}
+
+type diagnosticsPageData struct {
+	Available bool
+	Core      string
+	Rows      []diagRow
+	Foreign   []panel.ForeignSource
+	Up        bool
+}
+
+func (s *Server) diagnosticsPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	clients, err := s.p.Store.Clients(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	d, derr := s.p.Core.Diag(ctx)
+	if derr != nil {
+		d = nil
+	}
+	now := s.now()
+	data := diagnosticsPageData{Available: d != nil, Core: s.p.Core.Detect(ctx).Kind(), Up: s.p.Core.IsUp(ctx)}
+	for _, c := range clients {
+		samples, _ := s.p.Store.Samples(ctx, c.ID, now.Add(-20*time.Minute))
+		data.Rows = append(data.Rows, diagRow{Client: c, Stage: panel.Diagnose(c, d, samples, now)})
+	}
+	data.Foreign = panel.ForeignSources(clients, d, now)
+	s.render(w, r, "diagnostics", "Диагностика", true, data)
 }
