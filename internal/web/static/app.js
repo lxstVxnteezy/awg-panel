@@ -182,7 +182,7 @@ document.addEventListener("pointerdown", (e) => {
           vx: (Math.random() - 0.5) * 0.8, vy: (Math.random() - 0.5) * 0.8 + 0.25,
           life: 1, decay: 0.012 + Math.random() * 0.02,
           r: 0.6 + Math.random() * 1.4,
-          c: COLORS[3 + ((Math.random() * 4) | 0)],
+          c: COLORS[(Math.random() * COLORS.length) | 0],
         });
       }
     }
