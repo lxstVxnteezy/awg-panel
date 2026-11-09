@@ -111,7 +111,7 @@ func TestDetect(t *testing.T) {
 	}}
 	m := &Manager{Interface: "awg0", Run: f}
 	c := m.Detect(context.Background())
-	if !strings.HasPrefix(c.Tools, "amneziawg-tools v3.1") || !c.Fork || !strings.Contains(c.Kind(), "fork") {
+	if !strings.HasPrefix(c.Tools, "amneziawg-tools v3.1") || !c.Fork || c.Kind() != "amneziawg-go 0.0.20250522 (форк)" {
 		t.Fatalf("%+v %q", c, c.Kind())
 	}
 }

@@ -193,9 +193,9 @@ func (c CoreInfo) Kind() string {
 	case c.KernelModule:
 		return "kernel module " + c.ModuleVer
 	case c.Userspace != "" && c.Fork:
-		return "amneziawg-go (fork) " + c.Userspace
+		return strings.Replace(c.Userspace, " (lxstVxnteezy fork)", "", 1) + " (форк)"
 	case c.Userspace != "":
-		return "amneziawg-go " + c.Userspace
+		return c.Userspace + " (официальный)"
 	}
 	return "not installed"
 }
