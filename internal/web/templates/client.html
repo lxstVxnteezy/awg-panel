@@ -21,6 +21,27 @@
 </section>
 
 <section class="card">
+  <h2>Ссылка для клиента</h2>
+  {{if .SubLink}}
+    <p>По этой ссылке человек сам скачает свой конфиг, без доступа к панели:</p>
+    <textarea class="sublink" readonly rows="2">{{.SubLink}}</textarea>
+    <div class="actions">
+      <button type="button" data-copy=".sublink">Скопировать ссылку</button>
+      <form method="post" action="{{base}}clients/{{.Client.ID}}/sub-new" class="inline" data-confirm="Создать новую ссылку? Старая перестанет работать.">
+        <button>Новая ссылка</button>
+      </form>
+      <form method="post" action="{{base}}clients/{{.Client.ID}}/sub-off" class="inline">
+        <button class="danger">Отключить ссылку</button>
+      </form>
+    </div>
+    <p class="muted">Ссылка ведёт на отдельный секретный путь, адрес панели по ней не узнать. Пока клиент отключён, ссылка не открывается.</p>
+  {{else}}
+    <p class="muted">Ссылки нет. Создайте её, чтобы не пересылать файл конфига вручную.</p>
+    <form method="post" action="{{base}}clients/{{.Client.ID}}/sub-new"><button>Создать ссылку</button></form>
+  {{end}}
+</section>
+
+<section class="card">
   <h2>Клиент на форке</h2>
   <form method="post" action="{{base}}clients/{{.Client.ID}}/port-rotation" class="grid">
     <label class="check">

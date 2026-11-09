@@ -353,8 +353,46 @@ func (p *Panel) ReissueClient(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
-		return s.SetClientKeys(ctx, id, gen.NewKeyPair(), gen.NewPSK(), ipk)
+		if err := s.SetClientKeys(ctx, id, gen.NewKeyPair(), gen.NewPSK(), ipk); err != nil {
+			return err
+		}
+		// a leaked config may come with a leaked link: replace it too
+		c, err := s.Client(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c.SubToken != "" {
+			return s.SetClientSubToken(ctx, id, store.RandomToken(16))
+		}
+		return nil
 	})
+}
+
+// NewSubLink gives a client a subscription link (replacing an old one).
+func (p *Panel) NewSubLink(ctx context.Context, id int64) error {
+	return p.change(ctx, applyNone, func(s *store.Store) error {
+		return s.SetClientSubToken(ctx, id, store.RandomToken(16))
+	})
+}
+
+// RemoveSubLink makes the client's subscription link stop working.
+func (p *Panel) RemoveSubLink(ctx context.Context, id int64) error {
+	return p.change(ctx, applyNone, func(s *store.Store) error {
+		return s.SetClientSubToken(ctx, id, "")
+	})
+}
+
+// SubConfig returns the config for a subscription link. Disabled clients
+// and unknown tokens look the same: not found.
+func (p *Panel) SubConfig(ctx context.Context, token string) (store.Client, string, error) {
+	c, err := p.Store.ClientBySubToken(ctx, token)
+	if err != nil {
+		return c, "", err
+	}
+	if !c.Enabled {
+		return c, "", store.ErrNotFound
+	}
+	return p.ClientConfig(ctx, c.ID)
 }
 
 // DefaultPortRotation is offered for clients on the fork.

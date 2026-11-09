@@ -2,7 +2,11 @@
 # awg-panel installer for Ubuntu 22.04/24.04 and Debian 12.
 #
 #   sudo bash install.sh [--core kernel|go|go-fork] [--panel-binary PATH]
-#                        [--panel-port N] [--no-panel]
+#                        [--panel-port N] [--panel-no-tls] [--no-panel] [--update]
+#
+#   --update   on an installed server: back up the database, rebuild tools
+#              and core, replace the panel, restart the panel and the
+#              interface (clients reconnect within seconds)
 #
 # Cores:
 #   kernel   official amneziawg kernel module (DKMS, from the Amnezia PPA)
@@ -17,6 +21,8 @@ CORE=go-fork
 PANEL_BINARY=""
 PANEL_PORT=""
 INSTALL_PANEL=1
+UPDATE=0
+PANEL_NO_TLS=0
 TOOLS_REPO=https://github.com/amnezia-vpn/amneziawg-tools
 GO_REPO_OFFICIAL=https://github.com/amnezia-vpn/amneziawg-go
 GO_REPO_FORK=https://github.com/lxstVxnteezy/amneziawg-go
@@ -33,7 +39,9 @@ while [ $# -gt 0 ]; do
 	--panel-binary) PANEL_BINARY="$2"; shift 2 ;;
 	--panel-port) PANEL_PORT="$2"; shift 2 ;;
 	--no-panel) INSTALL_PANEL=0; shift ;;
-	-h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+	--panel-no-tls) PANEL_NO_TLS=1; shift ;;
+	--update) UPDATE=1; shift ;;
+	-h|--help) sed -n '2,20p' "$0"; exit 0 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -133,6 +141,14 @@ install_go_core() {
 	fi
 }
 
+backup_panel() {
+	if [ -x /usr/local/bin/awg-panel ] && [ -f /etc/awg-panel/panel.json ]; then
+		log "Backing up the panel database"
+		/usr/local/bin/awg-panel backup -config /etc/awg-panel/panel.json ||
+			die "backup failed; nothing was changed"
+	fi
+}
+
 install_panel() {
 	log "Installing awg-panel"
 	if [ -n "$PANEL_BINARY" ]; then
@@ -147,6 +163,7 @@ install_panel() {
 	if [ ! -f /etc/awg-panel/panel.json ]; then
 		local args=()
 		[ -n "$PANEL_PORT" ] && args+=(-listen ":$PANEL_PORT")
+		[ "$PANEL_NO_TLS" = 1 ] && args+=(-no-tls)
 		CREDS=$(/usr/local/bin/awg-panel init -config /etc/awg-panel/panel.json "${args[@]}")
 	else
 		warn "/etc/awg-panel/panel.json exists, keeping it (reset the password with: awg-panel passwd)"
@@ -197,6 +214,10 @@ open_firewall() {
 	fi
 }
 
+if [ "$UPDATE" = 1 ]; then
+	[ -f /etc/awg-panel/panel.json ] || [ "$INSTALL_PANEL" = 0 ] || die "--update: no installed panel found"
+	backup_panel
+fi
 install_packages
 install_tools
 case "$CORE" in
@@ -210,6 +231,13 @@ if [ "$INSTALL_PANEL" = 1 ]; then
 	CREDS=""
 	install_panel
 	open_firewall
+	if [ "$UPDATE" = 1 ] && [ "$HAVE_SYSTEMD" = 1 ]; then
+		log "Restarting the panel and the interface"
+		systemctl restart awg-panel
+		for unit in $(systemctl list-units --state=active --plain --no-legend 'awg-quick@*' | awk '{print $1}'); do
+			systemctl restart "$unit" # load the new core; clients reconnect by themselves
+		done
+	fi
 	IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
 	echo
 	log "Done. Core: $CORE"
@@ -217,6 +245,11 @@ if [ "$INSTALL_PANEL" = 1 ]; then
 		echo "$CREDS" | sed "s/<server-ip>/${IP:-<server-ip>}/"
 	fi
 	echo
-	echo "The panel speaks plain HTTP. Prefer an SSH tunnel:"
-	echo "  ssh -L 8443:127.0.0.1:$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://') root@${IP:-server}"
+	PORT_=$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://')
+	if [ "$(jq -r '.tls_cert // ""' /etc/awg-panel/panel.json)" = "" ]; then
+		echo "The panel speaks plain HTTP. Use it through an SSH tunnel only:"
+	else
+		echo "The panel uses HTTPS with a self-signed certificate. An SSH tunnel hides it completely:"
+	fi
+	echo "  ssh -L $PORT_:127.0.0.1:$PORT_ root@${IP:-server}"
 fi

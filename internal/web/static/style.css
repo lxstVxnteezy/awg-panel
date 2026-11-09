@@ -54,3 +54,6 @@ img.qr { width: 320px; max-width: 100%; background: #fff; padding: 12px; border-
   table.clients th:nth-child(7), table.clients td:nth-child(7) { display: none; }
   .top { flex-wrap: wrap; }
 }
+textarea.sublink { font: 13px ui-monospace, Consolas, monospace; margin-bottom: 10px; resize: none; }
+ol.steps { padding-left: 20px; }
+ol.steps li { margin-bottom: 6px; }

@@ -51,7 +51,7 @@ docker cp "$WIN_WORK/install.sh" "$CLI:/opt/install.sh"
 rm -rf "$WORK"
 
 echo "== installing the server (a few minutes)"
-docker exec "$SRV" bash /opt/demo/install.sh --core go-fork --panel-binary /opt/demo/awg-panel --panel-port 8080 >/dev/null
+docker exec "$SRV" bash /opt/demo/install.sh --core go-fork --panel-binary /opt/demo/awg-panel --panel-port 8080 --panel-no-tls >/dev/null
 # fixed path and the demo password
 docker exec "$SRV" bash -c "jq '.base_path = \"$BASE\" | .listen = \"0.0.0.0:8080\"' /etc/awg-panel/panel.json >/tmp/p && mv /tmp/p /etc/awg-panel/panel.json"
 printf '%s\n' "$PASS" | docker exec -i "$SRV" awg-panel passwd -stdin >/dev/null

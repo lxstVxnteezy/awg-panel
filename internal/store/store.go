@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/gen"
@@ -73,6 +75,9 @@ CREATE TABLE IF NOT EXISTS clients (
 `,
 	// 2: per-client local port rotation for clients on the fork
 	`ALTER TABLE clients ADD COLUMN port_rotation TEXT NOT NULL DEFAULT '';`,
+	// 3: subscription links: a client fetches its own config by token
+	`ALTER TABLE clients ADD COLUMN sub_token TEXT NOT NULL DEFAULT '';
+	CREATE UNIQUE INDEX clients_sub_token ON clients(sub_token) WHERE sub_token != '';`,
 }
 
 func migrate(db *sql.DB) error {
@@ -118,6 +123,15 @@ func Open(path string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// Backup writes a consistent copy of the database to path (which must
+// not exist), safe while the panel is running.
+func (s *Store) Backup(ctx context.Context, path string) error {
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600) // keys of the server and every client
+}
 
 // InTx runs fn on a Store bound to one transaction: everything fn does is
 // committed if it returns nil and rolled back otherwise. With a single
@@ -301,17 +315,19 @@ type Client struct {
 	// that run the lxstVxnteezy fork; "" for official apps, which reject
 	// the key.
 	PortRotation string
+	// SubToken is the secret of the client's subscription link; "" = no link.
+	SubToken string
 }
 
 const clientCols = `id, name, private_key, public_key, psk, address, ipackets, enabled, created_at,
-	rx_total, tx_total, last_handshake, endpoint, port_rotation`
+	rx_total, tx_total, last_handshake, endpoint, port_rotation, sub_token`
 
 func scanClient(row interface{ Scan(...any) error }) (Client, error) {
 	var c Client
 	var addr, ipk string
 	var created, hs int64
 	err := row.Scan(&c.ID, &c.Name, &c.Keys.Private, &c.Keys.Public, &c.PSK, &addr, &ipk, &c.Enabled,
-		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation)
+		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation, &c.SubToken)
 	if err != nil {
 		return c, err
 	}
@@ -398,6 +414,45 @@ func (s *Store) SetClientIPackets(ctx context.Context, id int64, ipackets []stri
 		return err
 	}
 	return s.exec1(ctx, `UPDATE clients SET ipackets = ? WHERE id = ?`, string(ipk), id)
+}
+
+// SetClientSubToken sets ("" removes) the subscription link token.
+func (s *Store) SetClientSubToken(ctx context.Context, id int64, token string) error {
+	return s.exec1(ctx, `UPDATE clients SET sub_token = ? WHERE id = ?`, token, id)
+}
+
+// ClientBySubToken finds the client of a subscription link.
+func (s *Store) ClientBySubToken(ctx context.Context, token string) (Client, error) {
+	if token == "" {
+		return Client{}, ErrNotFound
+	}
+	c, err := scanClient(s.q.QueryRowContext(ctx, `SELECT `+clientCols+` FROM clients WHERE sub_token = ?`, token))
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+// RandomToken returns n random bytes as URL-safe text.
+func RandomToken(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// SubPath returns the secret URL path of subscription links, creating it
+// on first use. It differs from the admin path, so handing out a link does
+// not reveal where the panel lives.
+func (s *Store) SubPath(ctx context.Context) (string, error) {
+	var p string
+	err := s.getSetting(ctx, "sub_path", &p)
+	if errors.Is(err, ErrNotFound) {
+		p = "/" + RandomToken(9) + "/"
+		err = s.setSetting(ctx, "sub_path", p)
+	}
+	return p, err
 }
 
 func (s *Store) SetClientPortRotation(ctx context.Context, id int64, rang string) error {

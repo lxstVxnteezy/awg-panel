@@ -27,6 +27,7 @@ import (
 	"github.com/lxstVxnteezy/awg-panel/internal/awg"
 	"github.com/lxstVxnteezy/awg-panel/internal/panel"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
+	"github.com/lxstVxnteezy/awg-panel/internal/tlsutil"
 	"github.com/lxstVxnteezy/awg-panel/internal/web"
 )
 
@@ -92,6 +93,8 @@ func main() {
 		err = initCmd(args)
 	case "passwd":
 		err = passwd(args)
+	case "backup":
+		err = backup(args)
 	case "version", "--version", "-v":
 		fmt.Println("awg-panel", version)
 	default:
@@ -103,7 +106,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: awg-panel {serve|init|passwd|version} [-config /etc/awg-panel/panel.json]")
+	fmt.Fprintln(os.Stderr, "usage: awg-panel {serve|init|passwd|backup|version} [-config /etc/awg-panel/panel.json]")
 	os.Exit(2)
 }
 
@@ -140,6 +143,7 @@ func serve(args []string) error {
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+		TLSConfig:         tlsutil.ServerConfig(),
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -178,6 +182,8 @@ func initCmd(args []string) error {
 	iface := fs.String("interface", "awg0", "AmneziaWG interface")
 	confDir := fs.String("conf-dir", "/etc/amnezia/amneziawg", "awg-quick config directory")
 	force := fs.Bool("force", false, "overwrite an existing config")
+	noTLS := fs.Bool("no-tls", false, "serve plain HTTP (behind a TLS proxy, or for a local demo)")
+	extraIP := fs.String("public-ip", "", "extra IP for the self-signed certificate (behind NAT)")
 	fs.Parse(args)
 
 	if _, err := os.Stat(*cfgPath); err == nil && !*force {
@@ -198,6 +204,25 @@ func initCmd(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(*cfgPath), 0o700); err != nil {
 		return err
 	}
+	var fingerprint string
+	if !*noTLS {
+		// self-signed until a real certificate is configured: still
+		// encrypts the password and the configs on the way
+		ips := tlsutil.LocalAddresses()
+		if ip := net.ParseIP(*extraIP); ip != nil {
+			ips = append(ips, ip)
+		}
+		names := []string{"localhost"}
+		if h, err := os.Hostname(); err == nil && h != "" {
+			names = append([]string{h}, names...)
+		}
+		cfg.TLSCert = filepath.Join(filepath.Dir(*cfgPath), "tls.crt")
+		cfg.TLSKey = filepath.Join(filepath.Dir(*cfgPath), "tls.key")
+		var err error
+		if fingerprint, err = tlsutil.SelfSigned(cfg.TLSCert, cfg.TLSKey, ips, names); err != nil {
+			return fmt.Errorf("self-signed certificate: %w", err)
+		}
+	}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := os.WriteFile(*cfgPath, append(b, '\n'), 0o600); err != nil {
 		return err
@@ -208,7 +233,15 @@ func initCmd(args []string) error {
 		return err
 	}
 	_, port, _ := net.SplitHostPort(cfg.Listen)
-	fmt.Printf("Panel:    http://<server-ip>:%s%s\nLogin:    %s\nPassword: %s\n", port, cfg.BasePath, *user, pw)
+	scheme := "https"
+	if *noTLS {
+		scheme = "http"
+	}
+	fmt.Printf("Panel:    %s://<server-ip>:%s%s\nLogin:    %s\nPassword: %s\n", scheme, port, cfg.BasePath, *user, pw)
+	if fingerprint != "" {
+		fmt.Printf("TLS:      self-signed certificate, SHA-256 %s\n", fingerprint)
+		fmt.Println("          The browser warns about it once; check that the fingerprint it shows matches this one.")
+	}
 	fmt.Println("Save these now: the password is not stored in plain text. Change it in the panel (Аккаунт).")
 	return nil
 }
@@ -230,6 +263,37 @@ func setPassword(cfg Config, user, pw string) error {
 	if a, err := st.AdminByName(ctx, user); err == nil {
 		st.DeleteAdminSessions(ctx, a.ID)
 	}
+	return nil
+}
+
+// backup writes a consistent copy of the database (server and client keys,
+// settings). Restore: stop the panel, put the file in place of the db,
+// start it, press "Перезапустить" on the server page.
+func backup(args []string) error {
+	fs := flag.NewFlagSet("backup", flag.ExitOnError)
+	cfgPath := fs.String("config", "/etc/awg-panel/panel.json", "panel config")
+	out := fs.String("out", "", "backup file (default: <db dir>/backups/panel-<time>.db)")
+	fs.Parse(args)
+	cfg, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if *out == "" {
+		dir := filepath.Join(filepath.Dir(cfg.DB), "backups")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		*out = filepath.Join(dir, "panel-"+time.Now().Format("20060102-150405")+".db")
+	}
+	st, err := store.Open(cfg.DB)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Backup(context.Background(), *out); err != nil {
+		return err
+	}
+	fmt.Println(*out)
 	return nil
 }
 

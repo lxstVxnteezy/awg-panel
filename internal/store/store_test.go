@@ -219,3 +219,31 @@ func TestInTxRollsBack(t *testing.T) {
 		t.Fatal("rolled back client survived")
 	}
 }
+
+func TestBackupIsComplete(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	s.UpsertAdmin(ctx, "admin", "hash")
+	id, err := s.AddClient(ctx, Client{Name: "phone", Keys: gen.NewKeyPair(), PSK: "psk", Address: netip.MustParseAddr("10.0.0.2"), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "backup.db")
+	if err := s.Backup(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if c, err := b.Client(ctx, id); err != nil || c.Name != "phone" {
+		t.Fatalf("client in backup: %+v %v", c, err)
+	}
+	if _, err := b.AdminByName(ctx, "admin"); err != nil {
+		t.Fatal("admin missing from backup")
+	}
+	if err := s.Backup(ctx, path); err == nil {
+		t.Fatal("backup overwrote an existing file")
+	}
+}

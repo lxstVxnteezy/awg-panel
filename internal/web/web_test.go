@@ -315,3 +315,77 @@ func TestReissueAndForkClient(t *testing.T) {
 		t.Fatal("rotation not turned off")
 	}
 }
+
+func TestSubscriptionLink(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+
+	b := body(e.post(t, "clients/1/sub-new", nil))
+	link := extractLink(t, b)
+	if strings.Contains(link, basePath) {
+		t.Fatalf("link %s reveals the admin path", link)
+	}
+
+	// a stranger without a session opens it
+	anon := &http.Client{}
+	get := func(u string) (int, string) {
+		res, err := anon.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, body(res)
+	}
+	code, page := get(link)
+	if code != 200 || !strings.Contains(page, "Подключение: phone") || strings.Contains(page, basePath) {
+		t.Fatalf("subscription page: %d, admin path leaked: %v", code, strings.Contains(page, basePath))
+	}
+	code, conf := get(link + "/config")
+	if code != 200 || !strings.Contains(conf, "[Interface]") {
+		t.Fatalf("config via link: %d", code)
+	}
+	if code, _ := get(strings.TrimSuffix(link, link[len(link)-3:]) + "xyz"); code != 404 {
+		t.Fatalf("wrong token: %d", code)
+	}
+
+	// disabled client: the link stops working, and comes back with it
+	body(e.post(t, "clients/1/disable", nil))
+	if code, _ := get(link); code != 404 {
+		t.Fatalf("link of a disabled client: %d", code)
+	}
+	body(e.post(t, "clients/1/enable", nil))
+	if code, _ := get(link); code != 200 {
+		t.Fatalf("link after enable: %d", code)
+	}
+
+	// reissue replaces the link
+	b = body(e.post(t, "clients/1/reissue", nil))
+	newLink := extractLink(t, b)
+	if newLink == link {
+		t.Fatal("reissue kept the link")
+	}
+	if code, _ := get(link); code != 404 {
+		t.Fatal("old link works after reissue")
+	}
+	if code, _ := get(newLink); code != 200 {
+		t.Fatal("new link does not work")
+	}
+
+	body(e.post(t, "clients/1/sub-off", nil))
+	if code, _ := get(newLink); code != 404 {
+		t.Fatal("link works after sub-off")
+	}
+}
+
+func extractLink(t *testing.T, page string) string {
+	t.Helper()
+	const open = `<textarea class="sublink" readonly rows="2">`
+	i := strings.Index(page, open)
+	if i < 0 {
+		t.Fatalf("no subscription link on the page: %s", firstMsg(page))
+	}
+	rest := page[i+len(open):]
+	return strings.TrimSpace(rest[:strings.Index(rest, "<")])
+}

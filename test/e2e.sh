@@ -43,15 +43,17 @@ run "$CLI"
 echo "== installing server (core: $CORE)"
 docker exec "$SRV" bash /mnt/e2e/install.sh --core "$CORE" --panel-binary /mnt/e2e/awg-panel --panel-port 8080 | tee "$WORK/install.log"
 PASS=$(sed -n 's/^Password: //p' "$WORK/install.log")
-BASE=$(sed -n 's#^Panel: *http://[^/]*\(/.*\)#\1#p' "$WORK/install.log")
+BASE=$(sed -n 's#^Panel: *https://[^/]*\(/.*\)#\1#p' "$WORK/install.log")
+grep -q '^TLS: .*SHA-256' "$WORK/install.log" || { echo "no TLS fingerprint in installer output"; exit 1; }
 [ -n "$PASS" ] && [ -n "$BASE" ] || { echo "no credentials in installer output"; exit 1; }
 
 echo "== starting the panel"
 docker exec -d "$SRV" bash -c 'set -a; . /etc/default/awg-panel; exec awg-panel serve >/var/log/awg-panel.log 2>&1'
 sleep 2
 
-P="http://127.0.0.1:8080$BASE"
-curlp() { docker exec "$SRV" curl -fsS -b /tmp/jar -c /tmp/jar -H "Origin: http://127.0.0.1:8080" "$@"; }
+P="https://127.0.0.1:8080$BASE"
+# -k: the installer's certificate is self-signed
+curlp() { docker exec "$SRV" curl -fsSk -b /tmp/jar -c /tmp/jar -H "Origin: https://127.0.0.1:8080" "$@"; }
 
 echo "== login, setup, add client"
 curlp -o /dev/null -d "username=admin" --data-urlencode "password=$PASS" "${P}login"
@@ -97,5 +99,22 @@ for i in $(seq 1 20); do
 done
 [ "$back" = 1 ] || { echo "re-enabled client cannot connect"; exit 1; }
 echo "reconnected after ~$((i * 2)) s"
+
+echo "== subscription link: a stranger downloads the config"
+LINK=$(curlp -L -d "" "${P}clients/1/sub-new" | sed -n 's#.*<textarea class="sublink" readonly rows="2">\([^<]*\)<.*#\1#p' | tr -d ' ')
+[ -n "$LINK" ] || { echo "no link on the client page"; exit 1; }
+case "$LINK" in *"$BASE"*) echo "link reveals the admin path"; exit 1 ;; esac
+docker exec "$SRV" curl -fsSk "$LINK/config" | grep -q '^\[Interface\]' || { echo "link does not give the config"; exit 1; }
+
+echo "== update: backup, new binary, data kept"
+docker exec "$SRV" bash /mnt/e2e/install.sh --update --core "$CORE" --panel-binary /mnt/e2e/awg-panel >/dev/null
+docker exec "$SRV" bash -c 'ls /var/lib/awg-panel/backups/panel-*.db' >/dev/null || { echo "no backup after update"; exit 1; }
+docker exec "$SRV" pkill -x awg-panel || true
+sleep 1
+docker exec -d "$SRV" bash -c 'set -a; . /etc/default/awg-panel; exec awg-panel serve >>/var/log/awg-panel.log 2>&1'
+sleep 2
+docker exec "$SRV" rm -f /tmp/jar
+curlp -o /dev/null -d "username=admin" --data-urlencode "password=$PASS" "${P}login"
+curlp "${P}api/clients" | grep -q '"id":1' || { echo "client lost in the update"; exit 1; }
 
 echo "== PASS ($CORE)"

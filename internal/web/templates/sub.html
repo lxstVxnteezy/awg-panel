@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Подключение VPN</title>
+<link rel="stylesheet" href="{{.Static}}style.css">
+<script src="{{.Static}}app.js" defer></script>
+</head>
+<body>
+<main>
+<section class="card">
+  <h1>Подключение: {{.Name}}</h1>
+  <ol class="steps">
+    {{if .Fork}}
+    <li>Установите приложение <b>AmneziaWG lxst</b> (сборка с форком): этот конфиг рассчитан на него, официальные приложения его не примут.</li>
+    {{else}}
+    <li>Установите приложение <b>AmneziaWG</b> или <b>AmneziaVPN</b> (Android, iOS, Windows, macOS, Linux).</li>
+    {{end}}
+    <li>Скачайте конфиг и импортируйте его в приложении: «Добавить туннель» → «Импорт из файла»{{if .QR}} или отсканируйте QR-код{{end}}.</li>
+    <li>Включите туннель.</li>
+  </ol>
+  <div class="actions"><a class="btn" href="{{.Base}}config">Скачать конфиг</a></div>
+</section>
+
+<section class="card">
+  <h2>QR-код</h2>
+  {{if .QR}}
+    <img class="qr" src="{{.Base}}qr.png" alt="QR-код конфига">
+  {{else}}
+    <p class="muted">{{.QRError}}</p>
+  {{end}}
+</section>
+
+<section class="card">
+  <h2>Конфиг</h2>
+  <p class="muted">Это ваш личный ключ доступа. Не пересылайте ни конфиг, ни эту ссылку.</p>
+  <textarea class="config" readonly rows="12">{{.Config}}</textarea>
+  <button type="button" data-copy=".config">Скопировать</button>
+</section>
+</main>
+</body>
+</html>

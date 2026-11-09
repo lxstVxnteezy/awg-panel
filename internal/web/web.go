@@ -44,6 +44,8 @@ type Server struct {
 	base    string // always starts and ends with "/"
 	secure  bool   // served over TLS: Secure cookies
 	pages   map[string]*template.Template
+	subPage *template.Template
+	sub     string // secret path of subscription links, not the admin path
 	limiter *loginLimiter
 	now     func() time.Time
 }
@@ -70,6 +72,16 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 			return nil, fmt.Errorf("template %s: %w", page, err)
 		}
 		s.pages[page] = t
+	}
+	sub, err := p.Store.SubPath(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("subscription path: %w", err)
+	}
+	s.sub = sub
+	// standalone: it must not link to anything under the admin path
+	s.subPage, err = template.New("sub.html").Funcs(template.FuncMap{"bytes": humanBytes}).ParseFS(templateFS, "templates/sub.html")
+	if err != nil {
+		return nil, fmt.Errorf("template sub: %w", err)
 	}
 	return s, nil
 }
@@ -98,6 +110,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+b+"account", s.auth(s.accountPage))
 	mux.HandleFunc("POST "+b+"account", s.auth(s.changePassword))
 	mux.HandleFunc("GET "+b+"api/clients", s.auth(s.apiClients))
+
+	// subscription links: public, no login, separate secret path
+	sb := s.sub
+	mux.Handle("GET "+sb+"s/", http.StripPrefix(sb+"s/", http.FileServerFS(static)))
+	mux.HandleFunc("GET "+sb+"c/{token}", s.subscription)
+	mux.HandleFunc("GET "+sb+"c/{token}/config", s.subscriptionConfig)
+	mux.HandleFunc("GET "+sb+"c/{token}/qr.png", s.subscriptionQR)
 
 	return securityHeaders(s.sameOrigin(mux))
 }
@@ -544,6 +563,7 @@ type clientPageData struct {
 	QR              bool
 	QRError         string
 	DefaultRotation string
+	SubLink         string // full URL, "" if the client has none
 }
 
 // maxQRBytes is what a QR code can carry at the lowest error correction.
@@ -565,6 +585,9 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := clientPageData{Client: c, Config: conf, QR: len(conf) <= maxQRBytes, DefaultRotation: panel.DefaultPortRotation}
+	if c.SubToken != "" {
+		d.SubLink = s.subURL(r, c.SubToken)
+	}
 	if !d.QR {
 		d.QRError = fmt.Sprintf("Конфиг (%d байт) не помещается в QR-код: его ограничение около %d байт, а I-пакеты занимают ~2,5 КБ каждый. Скачайте файл и импортируйте его в приложение.", len(conf), maxQRBytes)
 	}
@@ -641,6 +664,10 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 		err, msg = s.p.SetClientEnabled(ctx, id, false), "Клиент отключён."
 	case "delete":
 		err, msg, back = s.p.DeleteClient(ctx, id), "Клиент удалён.", ""
+	case "sub-new":
+		err, msg = s.p.NewSubLink(ctx, id), "Ссылка создана. Старая ссылка, если была, больше не работает."
+	case "sub-off":
+		err, msg = s.p.RemoveSubLink(ctx, id), "Ссылка отключена."
 	case "reissue":
 		err, msg = s.p.ReissueClient(ctx, id), "Конфиг перевыпущен: старый больше не работает. Передайте клиенту новый."
 	case "port-rotation":
@@ -778,4 +805,78 @@ func ago(now, t time.Time) string {
 	default:
 		return fmt.Sprintf("%d дн назад", int(d.Hours()/24))
 	}
+}
+
+// ---- subscription links ----
+
+// subURL is the link handed to the client. It uses the host the admin
+// reached the panel by.
+func (s *Server) subURL(r *http.Request, token string) string {
+	scheme := "http"
+	if s.secure {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + s.sub + "c/" + token
+}
+
+type subPageData struct {
+	Name    string
+	Config  string
+	QR      bool
+	QRError string
+	Base    string // this link, for relative downloads
+	Static  string
+	Fork    bool
+}
+
+// subConfig resolves a link; every failure is a plain 404 so tokens
+// cannot be probed.
+func (s *Server) subConfig(w http.ResponseWriter, r *http.Request) (store.Client, string, bool) {
+	c, conf, err := s.p.SubConfig(r.Context(), r.PathValue("token"))
+	if err != nil {
+		http.NotFound(w, r)
+		return c, "", false
+	}
+	return c, conf, true
+}
+
+func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {
+	c, conf, ok := s.subConfig(w, r)
+	if !ok {
+		return
+	}
+	d := subPageData{Name: c.Name, Config: conf, QR: len(conf) <= maxQRBytes,
+		Base: s.sub + "c/" + r.PathValue("token") + "/", Static: s.sub + "s/", Fork: c.PortRotation != ""}
+	if !d.QR {
+		d.QRError = "Конфиг слишком большой для QR-кода: скачайте файл и импортируйте его в приложение."
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Robots-Tag", "noindex")
+	if err := s.subPage.Execute(w, d); err != nil {
+		log.Printf("render sub: %v", err)
+	}
+}
+
+func (s *Server) subscriptionConfig(w http.ResponseWriter, r *http.Request) {
+	c, conf, ok := s.subConfig(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.conf"`, safeFilename(c.Name)))
+	w.Write([]byte(conf))
+}
+
+func (s *Server) subscriptionQR(w http.ResponseWriter, r *http.Request) {
+	_, conf, ok := s.subConfig(w, r)
+	if !ok {
+		return
+	}
+	png, err := qrcode.Encode(conf, qrcode.Low, 640)
+	if err != nil {
+		http.Error(w, "config too large for a QR code", http.StatusUnprocessableEntity)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Write(png)
 }
