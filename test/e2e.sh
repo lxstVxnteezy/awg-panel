@@ -151,7 +151,7 @@ if [ "$CORE" = go-fork ]; then
 fi
 
 echo "== subscription link: a stranger downloads the config"
-LINK=$(curlp -L -d "" "${P}clients/1/sub-new" | sed -n 's#.*<textarea class="sublink" readonly rows="2">\([^<]*\)<.*#\1#p' | tr -d ' ')
+LINK=$(curlp -L -d "" "${P}clients/1/sub-new" | sed -n 's#.*<textarea class="sublink" readonly hidden>\([^<]*\)<.*#\1#p' | tr -d ' ')
 [ -n "$LINK" ] || { echo "no link on the client page"; exit 1; }
 case "$LINK" in *"$BASE"*) echo "link reveals the admin path"; exit 1 ;; esac
 docker exec "$SRV" curl -fsSk "$LINK/config" | grep -q '^\[Interface\]' || { echo "link does not give the config"; exit 1; }

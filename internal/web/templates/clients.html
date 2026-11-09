@@ -1,46 +1,89 @@
 {{define "content"}}
 {{with .Data}}
-<section class="card">
-  <div class="status">
-    <span class="dot {{if .Up}}on{{end}}"></span>
-    {{.Server.Interface}} {{if .Up}}работает{{else}}<b>остановлен</b> — <a href="{{base}}server">запустить</a>{{end}}
-    · {{.Server.Endpoint}}:{{.Server.ListenPort}} · AWG {{.Server.Obf.Level}} · {{.Core}}
-  </div>
+<section class="server-line">
+  <details class="server-status">
+    <summary>
+      <span class="state state-{{if .Up}}ok{{else}}bad{{end}}"><span class="dot"></span>{{if .Up}}Сервер работает{{else}}Сервер остановлен{{end}}</span>
+      <span class="muted">Подробнее</span>{{icon "chevron"}}
+    </summary>
+    <dl class="rows compact">
+      <div><dt>Интерфейс</dt><dd class="mono">{{.Server.Interface}}</dd></div>
+      <div><dt>Адрес и порт</dt><dd class="mono">{{.Server.Endpoint}}:{{.Server.ListenPort}}/udp</dd></div>
+      <div><dt>Протокол</dt><dd>AWG {{.Server.Obf.Level}}</dd></div>
+      <div><dt>Ядро</dt><dd>{{.Core}}</dd></div>
+      {{if .Tools}}<div><dt>Утилиты</dt><dd>{{.Tools}}</dd></div>{{end}}
+    </dl>
+  </details>
+  {{if not .Up}}<a class="btn small" href="{{base}}server">Запустить</a>{{end}}
 </section>
 
 <section class="card">
-  <h1>Клиенты</h1>
-  <form method="post" action="{{base}}clients" class="row">
-    <input name="name" placeholder="Имя клиента, например phone" maxlength="64" required>
-    <button>Добавить</button>
-  </form>
+  <div class="list-head">
+    <h1>Клиенты <span class="count">{{len .Rows}}</span></h1>
+    <details class="add-client" {{if not .Rows}}open{{end}}>
+      <summary class="btn">{{icon "plus"}}Добавить клиента</summary>
+      <form method="post" action="{{base}}clients" class="add-form">
+        <label>Имя клиента
+          <input name="name" placeholder="например, phone" maxlength="64" required autocomplete="off">
+        </label>
+        <button class="btn">Создать</button>
+      </form>
+    </details>
+  </div>
 
-  {{if .Clients}}
-  <table class="clients">
-    <thead><tr><th></th><th>Имя</th><th>Адрес</th><th>Получено</th><th>Отправлено</th><th>Хендшейк</th><th>Откуда</th><th></th></tr></thead>
+  {{if .Rows}}
+  <label class="search" hidden>
+    <span class="visually-hidden">Поиск по имени или IP</span>
+    {{icon "search"}}
+    <input type="search" placeholder="Поиск по имени или IP" data-filter="#client-table">
+  </label>
+
+  <table class="clients" id="client-table">
+    <thead><tr><th>Клиент</th><th>Адрес</th><th>Состояние</th><th>Получено</th><th>Отправлено</th><th>{{if .HasDiag}}Активность{{else}}Хендшейк{{end}}</th><th><span class="visually-hidden">Действия</span></th></tr></thead>
     <tbody>
-    {{range .Clients}}
-      <tr data-id="{{.ID}}" class="{{if not .Enabled}}disabled{{end}}">
-        <td><span class="dot {{if online .}}on{{end}}" data-f="online"></span></td>
-        <td><a href="{{base}}clients/{{.ID}}">{{.Name}}</a>{{if not .Enabled}} <span class="tag">отключён</span>{{end}}{{if .PortRotation}} <span class="tag">форк</span>{{end}}</td>
-        <td><code>{{.Address}}</code></td>
-        <td data-f="rx">{{bytes .RxTotal}}</td>
-        <td data-f="tx">{{bytes .TxTotal}}</td>
-        <td data-f="last_handshake">{{ago .LastHandshake}}</td>
-        <td data-f="endpoint" class="muted">{{.Endpoint}}</td>
-        <td class="nowrap">
-          <a class="btn small" href="{{base}}clients/{{.ID}}/config">.conf</a>
-          <form method="post" action="{{base}}clients/{{.ID}}/{{if .Enabled}}disable{{else}}enable{{end}}" class="inline">
-            <input type="hidden" name="back" value="list">
-            <button class="small">{{if .Enabled}}Откл.{{else}}Вкл.{{end}}</button>
-          </form>
+    {{range .Rows}}{{$c := .Client}}
+      <tr data-id="{{$c.ID}}" data-search="{{$c.Name}} {{$c.Address}}" class="{{if not $c.Enabled}}disabled{{end}}">
+        <td class="c-name">
+          <a href="{{base}}clients/{{$c.ID}}"><span class="device sm" aria-hidden="true">{{icon (deviceIcon $c.Name)}}</span><span>{{$c.Name}}</span></a>
+          {{if $c.PortRotation}}<span class="tag">форк</span>{{end}}
+        </td>
+        <td class="c-ip mono">{{$c.Address}}</td>
+        <td class="c-state"><span class="state state-{{.Stage.Level}}" data-f="state" title="{{.Stage.Title}}"><span class="dot"></span><span data-f="state-text">{{.Stage.Short}}</span></span></td>
+        <td class="c-rx" data-label="Получено"><span data-f="rx">{{bytes $c.RxTotal}}</span></td>
+        <td class="c-tx" data-label="Отправлено"><span data-f="tx">{{bytes $c.TxTotal}}</span></td>
+        <td class="c-act" data-label="{{.Activity.Label}}"><span data-f="activity">{{ago .Activity.At}}</span></td>
+        <td class="c-actions">
+          <a class="icon-btn" href="{{base}}clients/{{$c.ID}}/config" download title="Скачать конфиг" aria-label="Скачать конфиг {{$c.Name}}">{{icon "download"}}</a>
+          <details class="menu">
+            <summary class="icon-btn" title="Действия" aria-label="Действия с {{$c.Name}}">{{icon "more"}}</summary>
+            <div class="menu-list" role="menu">
+              <a href="{{base}}clients/{{$c.ID}}" role="menuitem">{{icon "eye"}}Открыть</a>
+              {{if $c.Enabled}}
+              <form method="post" action="{{base}}clients/{{$c.ID}}/disable"
+                data-confirm="Сервер перестанет принимать подключения {{$c.Name}}. Включить обратно можно в любой момент." data-confirm-title="Отключить клиента?" data-confirm-ok="Отключить">
+                <input type="hidden" name="back" value="list">
+                <button role="menuitem">{{icon "power"}}Отключить</button>
+              </form>
+              {{else}}
+              <form method="post" action="{{base}}clients/{{$c.ID}}/enable">
+                <input type="hidden" name="back" value="list">
+                <button role="menuitem">{{icon "power"}}Включить</button>
+              </form>
+              {{end}}
+              <form method="post" action="{{base}}clients/{{$c.ID}}/delete"
+                data-confirm="Клиент будет удалён, его конфиг и ссылка перестанут работать. Это нельзя отменить." data-confirm-title="Удалить {{$c.Name}}?" data-confirm-ok="Удалить" data-confirm-danger>
+                <button role="menuitem" class="danger">{{icon "trash"}}Удалить</button>
+              </form>
+            </div>
+          </details>
         </td>
       </tr>
     {{end}}
     </tbody>
   </table>
+  <p class="muted empty-search" hidden>Ничего не найдено.</p>
   {{else}}
-    <p class="muted">Клиентов пока нет.</p>
+  <p class="muted">Клиентов пока нет. Добавьте первого — конфиг и ссылка появятся на его странице.</p>
   {{end}}
 </section>
 {{end}}

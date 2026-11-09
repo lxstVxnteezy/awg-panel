@@ -1,92 +1,170 @@
 {{define "content"}}
 {{with .Data}}
-<section class="card">
-  <p><a href="{{base}}">← Клиенты</a></p>
-  <h1>{{.Client.Name}} {{if not .Client.Enabled}}<span class="tag">отключён</span>{{end}}</h1>
-  <p class="muted">Адрес {{.Client.Address}} · создан {{.Client.CreatedAt.Format "2006-01-02"}} ·
-    получено {{bytes .Client.RxTotal}} · отправлено {{bytes .Client.TxTotal}} · хендшейк {{ago .Client.LastHandshake}}</p>
-  <div class="actions">
-    <a class="btn" href="{{base}}clients/{{.Client.ID}}/config">Скачать .conf</a>
-    <form method="post" action="{{base}}clients/{{.Client.ID}}/{{if .Client.Enabled}}disable{{else}}enable{{end}}" class="inline">
-      <button>{{if .Client.Enabled}}Отключить{{else}}Включить{{end}}</button>
-    </form>
-    <form method="post" action="{{base}}clients/{{.Client.ID}}/reissue" class="inline" data-confirm="Перевыпустить конфиг {{.Client.Name}}? Новые ключи: текущий конфиг сразу перестанет работать.">
-      <button>Перевыпустить конфиг</button>
-    </form>
-    <form method="post" action="{{base}}clients/{{.Client.ID}}/delete" class="inline" data-confirm="Удалить клиента {{.Client.Name}}? Его конфиг перестанет работать.">
-      <button class="danger">Удалить</button>
-    </form>
-  </div>
-  <p class="muted">«Перевыпустить» — если конфиг утёк или устройство потеряно: новые ключи, PSK и I-пакеты, имя и адрес те же.</p>
-</section>
+{{$c := .Client}}
+<a class="back" href="{{base}}">{{icon "arrow-left"}}Клиенты</a>
 
-<section class="card">
-  <h2>Диагностика</h2>
-  {{with .Diag.Stage}}
-  <div class="stage {{.Level}}">
-    <b>{{.Title}}</b>
-    <p>{{.Detail}}</p>
-    {{if .Evidence}}<ul>{{range .Evidence}}<li>{{.}}</li>{{end}}</ul>{{end}}
-  </div>
-  {{end}}
-  <details>
-    <summary>Отчёт для чата или issue (без ключей, адреса скрыты)</summary>
-    <textarea class="report" readonly rows="9">{{.Diag.Report}}</textarea>
-    <button type="button" data-copy=".report">Скопировать отчёт</button>
-  </details>
-</section>
-
-<section class="card">
-  <h2>Ссылка для клиента</h2>
-  {{if .SubLink}}
-    <p>По этой ссылке человек сам скачает свой конфиг, без доступа к панели:</p>
-    <textarea class="sublink" readonly rows="2">{{.SubLink}}</textarea>
-    <div class="actions">
-      <button type="button" data-copy=".sublink">Скопировать ссылку</button>
-      <form method="post" action="{{base}}clients/{{.Client.ID}}/sub-new" class="inline" data-confirm="Создать новую ссылку? Старая перестанет работать.">
-        <button>Новая ссылка</button>
-      </form>
-      <form method="post" action="{{base}}clients/{{.Client.ID}}/sub-off" class="inline">
-        <button class="danger">Отключить ссылку</button>
-      </form>
+<section class="client-head">
+  <div class="client-id">
+    <span class="device" aria-hidden="true">{{icon (deviceIcon $c.Name)}}</span>
+    <div class="client-title">
+      <h1>{{$c.Name}} <span class="state state-{{.Diag.Stage.Level}}"><span class="dot"></span>{{.Diag.Stage.Short}}</span></h1>
+      <p class="sub"><span class="mono">{{$c.Address}}</span> · Создан {{date $c.CreatedAt}}{{if $c.PortRotation}} · <span class="tag">форк</span>{{end}}</p>
     </div>
-    <p class="muted">Ссылка ведёт на отдельный секретный путь, адрес панели по ней не узнать. Пока клиент отключён, ссылка не открывается.</p>
-  {{else}}
-    <p class="muted">Ссылки нет. Создайте её, чтобы не пересылать файл конфига вручную.</p>
-    <form method="post" action="{{base}}clients/{{.Client.ID}}/sub-new"><button>Создать ссылку</button></form>
-  {{end}}
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="{{base}}clients/{{$c.ID}}/config" download>{{icon "download"}}Скачать конфиг</a>
+    {{if .SubLink}}
+      <button type="button" class="btn secondary" data-share="{{.SubLink}}" data-share-title="VPN: {{$c.Name}}">{{icon "share"}}Поделиться</button>
+    {{else}}
+      <form method="post" action="{{base}}clients/{{$c.ID}}/sub-new" class="inline">
+        <button class="btn secondary" title="Создать ссылку, по которой клиент сам скачает конфиг">{{icon "share"}}Поделиться</button>
+      </form>
+    {{end}}
+    <details class="menu">
+      <summary class="icon-btn" aria-label="Другие действия" title="Другие действия">{{icon "more"}}</summary>
+      <div class="menu-list" role="menu">
+        {{if $c.Enabled}}
+        <form method="post" action="{{base}}clients/{{$c.ID}}/disable"
+          data-confirm="Сервер перестанет принимать подключения {{$c.Name}}. Включить обратно можно в любой момент, конфиг не меняется."
+          data-confirm-title="Отключить клиента?" data-confirm-ok="Отключить">
+          <button role="menuitem">{{icon "power"}}Отключить</button>
+        </form>
+        {{else}}
+        <form method="post" action="{{base}}clients/{{$c.ID}}/enable">
+          <button role="menuitem">{{icon "power"}}Включить</button>
+        </form>
+        {{end}}
+        <form method="post" action="{{base}}clients/{{$c.ID}}/reissue"
+          data-confirm="Нужно, если конфиг утёк или устройство потеряно. Будут созданы новые ключи, PSK и I-пакеты; имя и адрес останутся. {{if .SubLink}}Текущий конфиг и ссылка сразу перестанут{{else}}Текущий конфиг сразу перестанет{{end}} работать — клиенту придётся импортировать новый."
+          data-confirm-title="Перевыпустить конфиг {{$c.Name}}?" data-confirm-ok="Перевыпустить">
+          <button role="menuitem">{{icon "refresh"}}Перевыпустить конфиг</button>
+        </form>
+        <form method="post" action="{{base}}clients/{{$c.ID}}/delete"
+          data-confirm="Клиент будет удалён, его конфиг и ссылка перестанут работать. Это нельзя отменить."
+          data-confirm-title="Удалить {{$c.Name}}?" data-confirm-ok="Удалить" data-confirm-danger>
+          <button role="menuitem" class="danger">{{icon "trash"}}Удалить</button>
+        </form>
+      </div>
+    </details>
+  </div>
 </section>
 
-<section class="card">
-  <h2>Клиент на форке</h2>
-  <form method="post" action="{{base}}clients/{{.Client.ID}}/port-rotation" class="grid">
-    <label class="check">
-      <input type="checkbox" name="fork" {{if .Client.PortRotation}}checked{{end}}>
-      Клиент использует AmneziaWG lxst (форк): добавить в конфиг смену локального порта
-    </label>
-    <label>Интервал смены порта, секунд
-      <input name="interval" value="{{if .Client.PortRotation}}{{.Client.PortRotation}}{{else}}{{.DefaultRotation}}{{end}}" placeholder="{{.DefaultRotation}}">
-      <small>Число или диапазон, от 10 секунд. Каждые N секунд клиент переходит на новый порт и шлёт новый хендшейк с I-пакетами.</small>
-    </label>
-    <div class="actions"><button>Сохранить</button></div>
-  </form>
-  <p class="muted">Официальные приложения AmneziaVPN и AmneziaWG не импортируют конфиг со строкой <code>PortRotation</code>. Включайте только для устройств с форком.</p>
+<section class="stats" aria-label="Показатели">
+  <div><span class="stat-label">Получено</span><span class="stat-value">{{bytes $c.RxTotal}}</span></div>
+  <div><span class="stat-label">Отправлено</span><span class="stat-value">{{bytes $c.TxTotal}}</span></div>
+  <div><span class="stat-label">{{.Diag.Activity.Label}}</span><span class="stat-value">{{ago .Diag.Activity.At}}</span></div>
 </section>
 
-<section class="card">
-  <h2>QR-код</h2>
-  {{if .QR}}
-    <img class="qr" src="{{base}}clients/{{.Client.ID}}/qr.png" alt="QR-код конфига">
-  {{else}}
-    <p class="muted">{{.QRError}}</p>
-  {{end}}
-</section>
+<div class="columns">
+  <div class="col-main">
+    <section class="card">
+      <h2>Состояние соединения</h2>
+      {{with .Diag.Stage}}
+      <p class="state-line state-{{.Level}}"><span class="dot"></span>{{.Title}}</p>
+      <p class="muted">{{.Detail}}</p>
+      {{end}}
+      <dl class="rows">
+        <div><dt>Последний хендшейк</dt><dd class="mono">{{ago (.Diag.LastHandshake $c)}}</dd></div>
+        {{with .Diag.Peer}}
+        <div><dt>Данные от клиента</dt><dd class="mono">{{ago .LastTransport}}</dd></div>
+        <div><dt>Начало сессии</dt><dd class="mono">{{clock .SessionStart}}</dd></div>
+        <div><dt>Хендшейки / ответы</dt><dd class="mono">{{.Inits}} / {{.Responses}}</dd></div>
+        {{end}}
+        <div><dt>Адрес клиента</dt><dd class="mono">{{if $c.Endpoint}}{{$c.Endpoint}}{{else}}—{{end}}</dd></div>
+      </dl>
+      {{if not .Diag.Available}}
+      <p class="muted small">Счётчики стадий (данные от клиента, хендшейки и ответы) отдаёт только ядро amneziawg-go из форка. С текущим ядром видно лишь время хендшейка.</p>
+      {{end}}
+      {{if .Diag.Stage.Evidence}}
+      <details class="fold small-fold">
+        <summary><span>Данные диагностики</span>{{icon "chevron"}}</summary>
+        <ul class="evidence">{{range .Diag.Stage.Evidence}}<li>{{.}}</li>{{end}}</ul>
+      </details>
+      {{end}}
+      <textarea class="report" readonly hidden>{{.Diag.Report}}</textarea>
+      <button type="button" class="btn ghost" data-copy=".report" data-copied="Отчёт скопирован">{{icon "report"}}Скопировать отчёт</button>
+      <p class="muted small">Отчёт для чата или issue: без ключей, адреса скрыты.</p>
+    </section>
 
-<section class="card">
-  <h2>Конфиг</h2>
-  <p class="muted">Содержит приватный ключ клиента. Передавайте его только владельцу.</p>
-  <textarea class="config" readonly rows="16">{{.Config}}</textarea>
-  <button type="button" data-copy=".config">Скопировать</button>
-</section>
+    <details class="card fold">
+      <summary>{{icon "settings"}}<span>Расширенные настройки</span>{{icon "chevron"}}</summary>
+      <form method="post" action="{{base}}clients/{{$c.ID}}/port-rotation" class="fold-body rotation">
+        <label class="check">
+          <input type="checkbox" name="fork" {{if $c.PortRotation}}checked{{end}}>
+          <span>Клиент использует AmneziaWG lxst (форк): добавить в конфиг смену локального порта</span>
+        </label>
+        <label class="rot-interval">Интервал смены порта, секунд
+          <input name="interval" class="mono" value="{{if $c.PortRotation}}{{$c.PortRotation}}{{else}}{{.DefaultRotation}}{{end}}" placeholder="{{.DefaultRotation}}" inputmode="numeric">
+          <small>Число или диапазон, от 10 секунд. Каждые N секунд клиент переходит на новый порт и шлёт новый хендшейк с I-пакетами.</small>
+        </label>
+        <p class="muted small">Официальные приложения AmneziaVPN и AmneziaWG не импортируют конфиг со строкой <code>PortRotation</code>. Включайте только для устройств с форком.</p>
+        <div><button class="btn">Сохранить</button></div>
+      </form>
+    </details>
+
+    <details class="card fold">
+      <summary>{{icon "code"}}<span>Посмотреть конфиг</span>{{icon "chevron"}}</summary>
+      <div class="fold-body">
+        <p class="muted small">Содержит приватный ключ клиента. Передавайте его только владельцу.</p>
+        <textarea class="config mono" readonly rows="14" aria-label="Конфиг клиента">{{.Config}}</textarea>
+        <button type="button" class="btn secondary" data-copy=".config" data-copied="Конфиг скопирован">{{icon "copy"}}Скопировать</button>
+      </div>
+    </details>
+  </div>
+
+  <aside class="col-side">
+    <section class="card" id="connect">
+      <h2>Подключение устройства</h2>
+      <p class="muted">Выберите удобный способ подключения</p>
+
+      <a class="option" href="{{base}}clients/{{$c.ID}}/config" download>
+        <span class="option-icon">{{icon "file"}}</span>
+        <span class="option-text"><b>Файл конфигурации</b><small>{{if $c.PortRotation}}Для AmneziaWG lxst (форк){{else}}Для AmneziaWG и AmneziaVPN{{end}}</small></span>
+        <span class="option-end" aria-hidden="true">{{icon "download"}}</span>
+      </a>
+
+      <div class="option">
+        <span class="option-icon">{{icon "link"}}</span>
+        {{if .SubLink}}
+        <span class="option-text"><b>Ссылка для клиента</b><small class="mono link-text">{{.SubLink}}</small></span>
+        <span class="option-end">
+          <textarea class="sublink" readonly hidden>{{.SubLink}}</textarea>
+          <button type="button" class="btn ghost small" data-copy=".sublink" data-copied="Скопировано">Копировать</button>
+        </span>
+        {{else}}
+        <span class="option-text"><b>Ссылка для клиента</b><small>Ссылка ещё не создана</small></span>
+        <form method="post" action="{{base}}clients/{{$c.ID}}/sub-new" class="option-end">
+          <button class="btn outline small">Создать ссылку</button>
+        </form>
+        {{end}}
+      </div>
+      {{if .SubLink}}
+      <div class="link-actions">
+        <form method="post" action="{{base}}clients/{{$c.ID}}/sub-new" class="inline"
+          data-confirm="Будет создана новая ссылка, а текущая перестанет открываться." data-confirm-title="Новая ссылка?" data-confirm-ok="Создать">
+          <button class="btn ghost small">Новая ссылка</button>
+        </form>
+        <form method="post" action="{{base}}clients/{{$c.ID}}/sub-off" class="inline"
+          data-confirm="Ссылка перестанет открываться. Конфиг клиента продолжит работать." data-confirm-title="Отключить ссылку?" data-confirm-ok="Отключить">
+          <button class="btn ghost small danger">Отключить ссылку</button>
+        </form>
+      </div>
+      <p class="muted small">Ссылка ведёт на отдельный секретный путь: адрес панели по ней не узнать. Пока клиент отключён, она не открывается.</p>
+      {{end}}
+
+      {{if .QR}}
+      <div class="qr-box">
+        <img class="qr" src="{{base}}clients/{{$c.ID}}/qr.png" alt="QR-код конфига {{$c.Name}}" width="240" height="240">
+        <small class="muted">Отсканируйте в приложении AmneziaWG</small>
+      </div>
+      {{else}}
+      <div class="option note">
+        <span class="option-icon">{{icon "info"}}</span>
+        <span class="option-text"><b>QR-код недоступен</b><small>{{.QRError}}</small></span>
+      </div>
+      {{end}}
+    </section>
+  </aside>
+</div>
 {{end}}
 {{end}}

@@ -15,7 +15,7 @@ import (
 
 // Stage is where a client's connection stands, as seen from the server.
 type Stage struct {
-	Code     string   // ok, disabled, never, silent, foreign-params, wrong-keys, no-confirm, stalled, basic
+	Code     string   // ok, disabled, never, silent, foreign-params, wrong-keys, stale-session, no-confirm, stalled, basic
 	Level    string   // ok, warn, bad, info
 	Title    string   // one line
 	Detail   string   // what it means and what to check
@@ -313,11 +313,78 @@ func Report(c store.Client, st Stage, core string, sv store.Server, now time.Tim
 	return w.String()
 }
 
+// Short is a compact label for lists and badges. "Disabled by the admin"
+// and "no recent connection" are kept apart on purpose.
+func (st Stage) Short() string {
+	switch st.Code {
+	case "ok":
+		return "Работает"
+	case "disabled":
+		return "Отключён администратором"
+	case "never":
+		return "Не подключался"
+	case "silent":
+		return "Нет недавнего соединения"
+	case "foreign-params":
+		return "Старые параметры"
+	case "wrong-keys":
+		return "Чужие ключи"
+	case "stale-session":
+		return "Старая сессия"
+	case "no-confirm":
+		return "Ответ не доходит"
+	case "stalled":
+		return "Обрыв передачи"
+	case "basic":
+		if st.Level == "ok" {
+			return "На связи"
+		}
+		return "Нет недавнего соединения"
+	}
+	return st.Title
+}
+
+// Activity is the latest sign of life of a client. With the fork core it is
+// the last data or keepalive from the client; otherwise only the last
+// handshake is known, and the label says so.
+type Activity struct {
+	At     time.Time
+	IsData bool // true: last data from the client; false: last handshake
+}
+
+// Label names what At means.
+func (a Activity) Label() string {
+	if a.IsData {
+		return "Последняя активность"
+	}
+	return "Последний хендшейк"
+}
+
+// ActivityOf picks the right timestamp for a client.
+func ActivityOf(c store.Client, d *awg.Diag) Activity {
+	if d != nil {
+		if pd, ok := d.Peers[c.Keys.Public]; ok {
+			return Activity{At: pd.LastTransport, IsData: true}
+		}
+	}
+	return Activity{At: c.LastHandshake}
+}
+
 // ClientDiag is everything the UI shows for one client.
 type ClientDiag struct {
 	Stage     Stage
 	Report    string
-	Available bool // the core reports diagnostic counters
+	Available bool          // the core reports diagnostic counters
+	Peer      *awg.PeerDiag // the core's counters for this client, nil without them
+	Activity  Activity
+}
+
+// LastHandshake prefers the core's live value over the polled one.
+func (cd ClientDiag) LastHandshake(c store.Client) time.Time {
+	if cd.Peer != nil && !cd.Peer.LastHandshake.IsZero() {
+		return cd.Peer.LastHandshake
+	}
+	return c.LastHandshake
 }
 
 // DiagnoseClient gathers the counters and history and decides the stage.
@@ -330,7 +397,41 @@ func (p *Panel) DiagnoseClient(ctx context.Context, c store.Client) ClientDiag {
 	now := time.Now()
 	st := Diagnose(c, d, samples, now)
 	sv, _ := p.Store.Server(ctx)
-	return ClientDiag{Stage: st, Report: Report(c, st, p.Core.Detect(ctx).Kind(), sv, now), Available: d != nil}
+	cd := ClientDiag{Stage: st, Report: Report(c, st, p.Core.Detect(ctx).Kind(), sv, now), Available: d != nil,
+		Activity: ActivityOf(c, d)}
+	if d != nil {
+		if pd, ok := d.Peers[c.Keys.Public]; ok {
+			cd.Peer = &pd
+		}
+	}
+	return cd
+}
+
+// ClientRow is one line of the clients list.
+type ClientRow struct {
+	Client   store.Client
+	Stage    Stage
+	Activity Activity
+}
+
+// ClientRows decides the state of every client with one read of the
+// core's counters.
+func (p *Panel) ClientRows(ctx context.Context) ([]ClientRow, bool, error) {
+	clients, err := p.Store.Clients(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	d, derr := p.Core.Diag(ctx)
+	if derr != nil {
+		d = nil
+	}
+	now := time.Now()
+	rows := make([]ClientRow, 0, len(clients))
+	for _, c := range clients {
+		samples, _ := p.Store.Samples(ctx, c.ID, now.Add(-recentWork-tryingWindow))
+		rows = append(rows, ClientRow{Client: c, Stage: Diagnose(c, d, samples, now), Activity: ActivityOf(c, d)})
+	}
+	return rows, d != nil, nil
 }
 
 // collectDiag stores a sample per client from the core's counters.

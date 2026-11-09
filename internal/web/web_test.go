@@ -198,7 +198,7 @@ func TestSetupAndClientFlow(t *testing.T) {
 		t.Fatalf("add client: %s", firstMsg(b))
 	}
 	// config with I-packets is too big for a QR code: the page says so
-	if !strings.Contains(b, "не помещается в QR-код") {
+	if !strings.Contains(b, "QR-код недоступен") || !strings.Contains(b, "помещается в QR-код") {
 		t.Fatal("no QR size explanation")
 	}
 
@@ -382,7 +382,7 @@ func TestSubscriptionLink(t *testing.T) {
 
 func extractLink(t *testing.T, page string) string {
 	t.Helper()
-	const open = `<textarea class="sublink" readonly rows="2">`
+	const open = `<textarea class="sublink" readonly hidden>`
 	i := strings.Index(page, open)
 	if i < 0 {
 		t.Fatalf("no subscription link on the page: %s", firstMsg(page))

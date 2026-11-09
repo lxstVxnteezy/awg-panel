@@ -59,10 +59,14 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 	s := &Server{p: p, base: base, secure: secure, pages: map[string]*template.Template{},
 		limiter: newLoginLimiter(), now: time.Now}
 	funcs := template.FuncMap{
-		"base":  func() string { return s.base },
-		"bytes": humanBytes,
-		"int64": func(n uint64) int64 { return int64(n) },
-		"ago":   func(t time.Time) string { return ago(s.now(), t) },
+		"base":       func() string { return s.base },
+		"icon":       func(name string) template.HTML { return iconHTML(s.base+"static/", name) },
+		"deviceIcon": deviceIcon,
+		"date":       ruDate,
+		"clock":      clock,
+		"bytes":      humanBytes,
+		"int64":      func(n uint64) int64 { return int64(n) },
+		"ago":        func(t time.Time) string { return ago(s.now(), t) },
 		"online": func(c store.Client) bool {
 			return panel.Online(c, s.now())
 		},
@@ -80,7 +84,10 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 	}
 	s.sub = sub
 	// standalone: it must not link to anything under the admin path
-	s.subPage, err = template.New("sub.html").Funcs(template.FuncMap{"bytes": humanBytes}).ParseFS(templateFS, "templates/sub.html")
+	s.subPage, err = template.New("sub.html").Funcs(template.FuncMap{
+		"bytes": humanBytes,
+		"icon":  func(name string) template.HTML { return iconHTML(s.sub+"s/", name) },
+	}).ParseFS(templateFS, "templates/sub.html")
 	if err != nil {
 		return nil, fmt.Errorf("template sub: %w", err)
 	}
@@ -233,6 +240,7 @@ func warnStrings(ws []panel.Warning) []string {
 // ---- rendering ----
 
 type pageData struct {
+	Page   string // template name, for the active menu item
 	Title  string
 	Flash  flash
 	Authed bool
@@ -240,7 +248,14 @@ type pageData struct {
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, page, title string, authed bool, data any) {
-	pd := pageData{Title: title, Flash: s.takeFlash(w, r), Authed: authed, Data: data}
+	nav := page
+	switch page {
+	case "client":
+		nav = "clients"
+	case "setup":
+		nav = "server"
+	}
+	pd := pageData{Page: nav, Title: title, Flash: s.takeFlash(w, r), Authed: authed, Data: data}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.pages[page].Execute(w, pd); err != nil {
 		log.Printf("render %s: %v", page, err)
@@ -520,9 +535,11 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 
 type clientsPageData struct {
 	Server  store.Server
-	Clients []store.Client
+	Rows    []panel.ClientRow
+	HasDiag bool // the core reports activity separately from handshakes
 	Up      bool
 	Core    string
+	Tools   string
 }
 
 func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
@@ -535,13 +552,14 @@ func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	clients, err := s.p.Store.Clients(r.Context())
+	rows, hasDiag, err := s.p.ClientRows(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	info := s.p.Core.Detect(r.Context())
 	s.render(w, r, "clients", "Клиенты", true, clientsPageData{
-		Server: sv, Clients: clients, Up: s.p.Core.IsUp(r.Context()), Core: s.p.Core.Detect(r.Context()).Kind(),
+		Server: sv, Rows: rows, HasDiag: hasDiag, Up: s.p.Core.IsUp(r.Context()), Core: info.Kind(), Tools: info.Tools,
 	})
 }
 
@@ -593,7 +611,8 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Diag = s.p.DiagnoseClient(r.Context(), c)
 	if !d.QR {
-		d.QRError = fmt.Sprintf("Конфиг (%d байт) не помещается в QR-код: его ограничение около %d байт, а I-пакеты занимают ~2,5 КБ каждый. Скачайте файл и импортируйте его в приложение.", len(conf), maxQRBytes)
+		d.QRError = fmt.Sprintf("Конфиг (%s) больше, чем помещается в QR-код (около %s): его увеличивают I-пакеты маскировки. Используйте файл или ссылку.",
+			humanBytes(int64(len(conf))), humanBytes(maxQRBytes))
 	}
 	s.render(w, r, "client", c.Name, true, d)
 }
@@ -708,19 +727,27 @@ type apiClient struct {
 	Tx            string `json:"tx"`
 	LastHandshake string `json:"last_handshake"`
 	Endpoint      string `json:"endpoint"`
+	State         string `json:"state"`       // short label
+	StateTitle    string `json:"state_title"` // one-line explanation
+	Level         string `json:"level"`       // ok, warn, bad, info
+	Activity      string `json:"activity"`
+	ActivityLabel string `json:"activity_label"`
 }
 
 func (s *Server) apiClients(w http.ResponseWriter, r *http.Request) {
-	clients, err := s.p.Store.Clients(r.Context())
+	rows, _, err := s.p.ClientRows(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	now := s.now()
-	out := make([]apiClient, 0, len(clients))
-	for _, c := range clients {
+	out := make([]apiClient, 0, len(rows))
+	for _, row := range rows {
+		c := row.Client
 		out = append(out, apiClient{ID: c.ID, Online: panel.Online(c, now), Rx: humanBytes(c.RxTotal),
-			Tx: humanBytes(c.TxTotal), LastHandshake: ago(now, c.LastHandshake), Endpoint: c.Endpoint})
+			Tx: humanBytes(c.TxTotal), LastHandshake: ago(now, c.LastHandshake), Endpoint: c.Endpoint,
+			State: row.Stage.Short(), StateTitle: row.Stage.Title, Level: row.Stage.Level,
+			Activity: ago(now, row.Activity.At), ActivityLabel: row.Activity.Label()})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
@@ -919,4 +946,57 @@ func (s *Server) diagnosticsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Foreign = panel.ForeignSources(clients, d, now)
 	s.render(w, r, "diagnostics", "Диагностика", true, data)
+}
+
+// ---- view helpers ----
+
+// iconHTML renders an icon from the sprite. name is always a constant
+// from the templates, never user input.
+func iconHTML(static, name string) template.HTML {
+	return template.HTML(`<svg class="i" aria-hidden="true" focusable="false"><use href="` +
+		template.HTMLEscapeString(static) + `icons.svg#` + template.HTMLEscapeString(name) + `"></use></svg>`)
+}
+
+// deviceIcon guesses a device from the client's name.
+func deviceIcon(name string) string {
+	n := strings.ToLower(name)
+	has := func(words ...string) bool {
+		for _, w := range words {
+			if strings.Contains(n, w) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("tv", "тв", "телевиз", "android-tv", "shield"):
+		return "dev-tv"
+	case has("router", "роутер", "keenetic", "openwrt", "mikrotik", "gateway"):
+		return "dev-router"
+	case has("tablet", "ipad", "планшет", "tab"):
+		return "dev-tablet"
+	case has("laptop", "notebook", "macbook", "ноут", "book"):
+		return "dev-laptop"
+	case has("pc", "desktop", "компьютер", "комп", "imac", "workstation", "server", "сервер"):
+		return "dev-desktop"
+	case has("phone", "iphone", "android", "pixel", "samsung", "xiaomi", "телефон", "смартфон", "mobile"):
+		return "dev-phone"
+	}
+	return "dev-desktop"
+}
+
+var ruMonths = [...]string{"января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"}
+
+func ruDate(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return fmt.Sprintf("%d %s %d", t.Day(), ruMonths[t.Month()-1], t.Year())
+}
+
+func clock(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return t.Format("15:04:05")
 }

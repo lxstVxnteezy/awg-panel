@@ -5,32 +5,55 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · AMNEZIA LXST</title>
 <script src="{{base}}static/theme.js"></script>
+<link rel="icon" href="{{base}}static/logo-mark.png" type="image/png">
 <link rel="stylesheet" href="{{base}}static/style.css">
 <script src="{{base}}static/app.js" defer></script>
 </head>
 <body data-base="{{base}}">
 <header class="top">
-  <a class="brand" href="{{base}}"><span class="orbit" aria-hidden="true"></span><span class="brand-name">AMNEZIA&nbsp;<b>LXST</b></span></a>
-  {{if .Authed}}
-  <nav>
-    <a href="{{base}}">Клиенты</a>
-    <a href="{{base}}diagnostics">Диагностика</a>
-    <a href="{{base}}server">Сервер</a>
-    <a href="{{base}}account">Аккаунт</a>
-    <form method="post" action="{{base}}logout" class="inline"><button class="link">Выйти</button></form>
-    <button type="button" class="theme-toggle" data-theme-toggle title="Сменить тему: чёрный космос / туманность" aria-label="Сменить тему">◐</button>
-  </nav>
-  {{else}}
-  <button type="button" class="theme-toggle" data-theme-toggle title="Сменить тему: чёрный космос / туманность" aria-label="Сменить тему">◐</button>
-  {{end}}
+  <div class="top-inner">
+    <a class="brand" href="{{base}}" aria-label="AMNEZIA LXST — на главную">
+      <img class="brand-mark" src="{{base}}static/logo-mark.png" alt="" width="34" height="34">
+      <span class="brand-name">AMNEZIA&nbsp;<b>LXST</b></span>
+    </a>
+    {{if .Authed}}
+    <nav class="nav" aria-label="Разделы">
+      <a href="{{base}}" {{if eq .Page "clients"}}class="active" aria-current="page"{{end}}>{{icon "users"}}<span>Клиенты</span></a>
+      <a href="{{base}}diagnostics" {{if eq .Page "diagnostics"}}class="active" aria-current="page"{{end}}>{{icon "activity"}}<span>Диагностика</span></a>
+      <a href="{{base}}server" {{if eq .Page "server"}}class="active" aria-current="page"{{end}}>{{icon "server"}}<span>Сервер</span></a>
+      <a href="{{base}}account" {{if eq .Page "account"}}class="active" aria-current="page"{{end}}>{{icon "user"}}<span>Аккаунт</span></a>
+    </nav>
+    <div class="top-actions">
+      <button type="button" class="icon-btn" data-theme-toggle title="Сменить тему" aria-label="Сменить тему">{{icon "moon"}}</button>
+      <form method="post" action="{{base}}logout" class="inline">
+        <button class="icon-btn" title="Выйти" aria-label="Выйти">{{icon "logout"}}</button>
+      </form>
+    </div>
+    {{else}}
+    <div class="top-actions">
+      <button type="button" class="icon-btn" data-theme-toggle title="Сменить тему" aria-label="Сменить тему">{{icon "moon"}}</button>
+    </div>
+    {{end}}
+  </div>
 </header>
 <main>
   {{with .Flash}}
-    {{if .OK}}<div class="msg ok">{{.OK}}</div>{{end}}
-    {{if .Err}}<div class="msg err">{{.Err}}</div>{{end}}
+    {{if .OK}}<div class="msg ok" role="status">{{.OK}}</div>{{end}}
+    {{if .Err}}<div class="msg err" role="alert">{{.Err}}</div>{{end}}
     {{range .Warns}}<div class="msg warn">{{.}}</div>{{end}}
   {{end}}
   {{template "content" .}}
 </main>
+
+<dialog class="dialog" id="confirm-dialog" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title">Подтвердите действие</h2>
+    <p id="confirm-body"></p>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn secondary">Отмена</button>
+      <button value="ok" class="btn" id="confirm-ok">Подтвердить</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

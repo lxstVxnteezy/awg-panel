@@ -6,13 +6,18 @@
 <meta name="robots" content="noindex">
 <title>Подключение · AMNEZIA LXST</title>
 <script src="{{.Static}}theme.js"></script>
+<link rel="icon" href="{{.Static}}logo-mark.png" type="image/png">
 <link rel="stylesheet" href="{{.Static}}style.css">
 <script src="{{.Static}}app.js" defer></script>
 </head>
 <body>
 <header class="top">
-  <span class="brand"><span class="orbit" aria-hidden="true"></span><span class="brand-name">AMNEZIA&nbsp;<b>LXST</b></span></span>
-  <button type="button" class="theme-toggle" data-theme-toggle title="Сменить тему: чёрный космос / туманность" aria-label="Сменить тему">◐</button>
+  <div class="top-inner">
+  <span class="brand"><img class="brand-mark" src="{{.Static}}logo-mark.png" alt="" width="34" height="34"><span class="brand-name">AMNEZIA&nbsp;<b>LXST</b></span></span>
+  <div class="top-actions">
+  <button type="button" class="icon-btn" data-theme-toggle title="Сменить тему" aria-label="Сменить тему">{{icon "moon"}}</button>
+  </div>
+  </div>
 </header>
 <main>
 <section class="card">
@@ -26,7 +31,7 @@
     <li>Скачайте конфиг и импортируйте его в приложении: «Добавить туннель» → «Импорт из файла»{{if .QR}} или отсканируйте QR-код{{end}}.</li>
     <li>Включите туннель.</li>
   </ol>
-  <div class="actions"><a class="btn" href="{{.Base}}config">Скачать конфиг</a></div>
+  <div class="actions"><a class="btn" href="{{.Base}}config" download>{{icon "download"}}Скачать конфиг</a></div>
 </section>
 
 <section class="card">
@@ -42,7 +47,7 @@
   <h2>Конфиг</h2>
   <p class="muted">Это ваш личный ключ доступа. Не пересылайте ни конфиг, ни эту ссылку.</p>
   <textarea class="config" readonly rows="12">{{.Config}}</textarea>
-  <button type="button" data-copy=".config">Скопировать</button>
+  <button type="button" class="btn secondary" data-copy=".config" data-copied="Скопировано">{{icon "copy"}}Скопировать</button>
 </section>
 </main>
 </body>
