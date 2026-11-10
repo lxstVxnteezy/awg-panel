@@ -19,6 +19,19 @@ document.addEventListener("click", (e) => {
   document.dispatchEvent(new CustomEvent("awgp-theme"));
 });
 
+// ---------- random VPN port (server settings) ----------
+
+document.querySelectorAll("[data-random-port]").forEach((btn) => {
+  const input = btn.parentElement.querySelector("input");
+  btn.hidden = false;
+  btn.addEventListener("click", () => {
+    const n = new Uint32Array(1);
+    crypto.getRandomValues(n);
+    input.value = 1000 + (n[0] % 9000); // 1000-9999, as Amnezia picks
+    input.focus();
+  });
+});
+
 // ---------- confirmations and loading state ----------
 
 const dialog = document.getElementById("confirm-dialog");

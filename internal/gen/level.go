@@ -40,6 +40,10 @@ func (l Level) HasContentPadding() bool     { return l.atLeast(Level30) }
 func (l Level) HasTimings() bool            { return l.atLeast(Level30) }
 func (l Level) HasTrailersAndCookies() bool { return l.atLeast(Level31) }
 
+// Legacy reports a level Amnezia no longer recommends: 1.5 and 2.0 are
+// blocked in practice, 1.0 even more so. Kept for old clients and cores.
+func (l Level) Legacy() bool { return l.Valid() && !l.atLeast(Level30) }
+
 func ParseLevel(s string) (Level, error) {
 	l := Level(s)
 	if !l.Valid() {
@@ -52,15 +56,15 @@ func ParseLevel(s string) (Level, error) {
 func (l Level) Describe() string {
 	switch l {
 	case Level10:
-		return "AWG 1.0 — мусорные пакеты, S1/S2, H1–H4. Любые клиенты AmneziaWG"
+		return "AWG 1.0 — мусорные пакеты, S1/S2, H1–H4. Уязвим к блокировкам, только для старых клиентов"
 	case Level15:
-		return "AWG 1.5 — + I-пакеты под QUIC"
+		return "AWG 1.5 — + I-пакеты под QUIC. Уязвим к блокировкам, только для старых клиентов"
 	case Level20:
-		return "AWG 2.0 — + S3/S4, диапазоны H1–H4"
+		return "AWG 2.0 — + S3/S4, диапазоны H1–H4. Уязвим к блокировкам, только для старых клиентов"
 	case Level30:
 		return "AWG 3.0 — + защита заголовков, паддинг, тайминги"
 	case Level31:
-		return "AWG 3.1 — + случайные хвосты пакетов. Только свежие клиенты"
+		return "AWG 3.1 — + случайные хвосты пакетов. Рекомендуется, нужны свежие клиенты"
 	}
 	return string(l)
 }

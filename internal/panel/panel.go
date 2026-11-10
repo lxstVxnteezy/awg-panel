@@ -178,6 +178,9 @@ func (in *SetupInput) validate() ([]Warning, error) {
 			return nil, fmt.Errorf("SNI: %w", err)
 		}
 	}
+	if in.Level.Legacy() {
+		warns = append(warns, Warning(fmt.Sprintf("Уровень %s уязвим к блокировкам: Amnezia сообщает, что 1.5 и 2.0 уже блокируются, и рекомендует 3.1. Оставляйте его, только если старые клиенты или ядро не понимают 3.x.", in.Level)))
+	}
 	if in.DisableCookies {
 		warns = append(warns, "Cookies отключены: у сервера нет защиты от флуда хендшейками.")
 	}

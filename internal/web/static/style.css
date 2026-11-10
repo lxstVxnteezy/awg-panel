@@ -191,6 +191,9 @@ select option { background: #111; }
 label.check { display: flex; gap: 10px; align-items: flex-start; grid-column: 1 / -1; color: var(--text); }
 label.check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
 textarea { resize: vertical; }
+.input-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.input-row input { margin-top: 0; flex: 1; min-width: 0; }
+.input-row .btn { flex: none; min-height: 42px; }
 textarea.config, textarea.report { font: 12.5px/1.5 var(--mono); white-space: pre; overflow: auto; margin: 0 0 12px; }
 
 /* ---------- messages ---------- */

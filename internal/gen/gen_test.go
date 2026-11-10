@@ -242,3 +242,15 @@ func TestValidWAN(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyLevels(t *testing.T) {
+	for _, l := range Levels {
+		want := l == Level10 || l == Level15 || l == Level20
+		if l.Legacy() != want {
+			t.Errorf("%s: Legacy() = %v", l, l.Legacy())
+		}
+		if want && !strings.Contains(l.Describe(), "Уязвим") {
+			t.Errorf("%s: description does not warn: %q", l, l.Describe())
+		}
+	}
+}

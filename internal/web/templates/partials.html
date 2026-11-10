@@ -5,8 +5,14 @@
     <small>Его клиенты указывают как Endpoint. Домен лучше IP: он же станет SNI маскировки.</small>
   </label>
   <label>Порт UDP
-    <input name="listen_port" type="number" min="1" max="65535" value="{{.Form.ListenPort}}" required>
-    <small>443 совпадает с маскировкой под QUIC.</small>
+    <span class="input-row">
+      <input name="listen_port" type="number" min="1" max="65535" value="{{.Form.ListenPort}}" required>
+      <button type="button" class="btn secondary small" data-random-port hidden>Случайный</button>
+    </span>
+    <small>Порт и маскировка I-пакетов — одно решение:
+      <b>443</b> похож на HTTP/3, но именно QUIC Initial на 443 ТСПУ разбирает и фильтрует по SNI (FOCI 2026);
+      <b>случайный 1000–9999</b> — как делает Amnezia: QUIC-фильтр там вёл себя иначе, но UDP на редком порту заметнее сам по себе.
+      Если на одном порту режут, попробуйте другой.</small>
   </label>
   <label>Уровень протокола
     <select name="level">

@@ -200,6 +200,11 @@ func TestSetupValidation(t *testing.T) {
 	if err != nil || len(warns) != 1 {
 		t.Fatalf("IP endpoint: %v %v", warns, err)
 	}
+	// a legacy level is accepted with a warning
+	warns, _, err = p.UpdateServer(ctx, func() SetupInput { in := setupInput(); in.Level = gen.Level20; return in }())
+	if err != nil || len(warns) != 1 || !strings.Contains(string(warns[0]), "уязвим") {
+		t.Fatalf("legacy level: %v %v", warns, err)
+	}
 }
 
 // The core rejects the new config: the database change is rolled back and
