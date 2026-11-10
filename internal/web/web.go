@@ -717,9 +717,9 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		err = s.p.SetClientPortRotation(ctx, id, rang)
-		msg = "Смена порта выключена: конфиг подходит для любых приложений."
+		msg = "Режим форка выключен: конфиг подходит для любых приложений."
 		if rang != "" {
-			msg = "Смена порта включена. Этот конфиг импортируется только в AmneziaWG lxst (форк)."
+			msg = "Режим форка включён: смена порта и I-пакеты, которые клиент собирает сам. Этот конфиг импортируется только в AmneziaWG lxst (форк)."
 		}
 	default:
 		http.NotFound(w, r)

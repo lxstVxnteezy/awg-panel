@@ -463,9 +463,15 @@ func (p *Panel) ClientConfig(ctx context.Context, id int64) (store.Client, strin
 	if err != nil {
 		return c, "", err
 	}
+	ipk := c.IPackets
+	if c.PortRotation != "" && sv.Obf.Level.HasIPackets() && sv.SNI != "" {
+		// the fork builds a new QUIC Initial before every handshake instead
+		// of resending the same bytes (and the config fits a QR code)
+		ipk = []string{gen.QUICTag(sv.SNI)}
+	}
 	return c, gen.ClientConfig(gen.Client{
 		PrivateKey: c.Keys.Private, PSK: c.PSK, Address: c.Address, DNS: sv.DNS, MTU: sv.MTU,
-		IPackets: c.IPackets, ServerPublicKey: sv.Keys.Public, Endpoint: gen.HostPort(sv.Endpoint, sv.ListenPort),
+		IPackets: ipk, ServerPublicKey: sv.Keys.Public, Endpoint: gen.HostPort(sv.Endpoint, sv.ListenPort),
 		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, Obf: sv.Obf,
 	}), nil
 }

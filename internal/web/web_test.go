@@ -302,11 +302,15 @@ func TestReissueAndForkClient(t *testing.T) {
 	}
 
 	b = body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {""}}))
-	if !strings.Contains(b, "Смена порта включена") {
+	if !strings.Contains(b, "Режим форка включён") {
 		t.Fatalf("enable rotation: %s", firstMsg(b))
 	}
 	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "PortRotation = 120-300") {
 		t.Fatal("default interval not in the config")
+	}
+	// without fixed Initials the config fits a QR code
+	if res, _ := e.get(t, "clients/1/qr.png"); res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("no QR for a fork client: %d", res.StatusCode)
 	}
 	if _, list := e.get(t, ""); !strings.Contains(list, ">форк<") {
 		t.Fatal("no fork tag in the client list")

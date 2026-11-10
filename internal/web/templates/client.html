@@ -106,13 +106,13 @@
       <form method="post" action="{{base}}clients/{{$c.ID}}/port-rotation" class="fold-body rotation">
         <label class="check">
           <input type="checkbox" name="fork" {{if $c.PortRotation}}checked{{end}}>
-          <span>Клиент использует AmneziaWG lxst (форк): добавить в конфиг смену локального порта</span>
+          <span>Клиент использует AmneziaWG lxst (форк): смена локального порта и I-пакеты, которые клиент сам собирает заново перед каждым хендшейком</span>
         </label>
         <label class="rot-interval">Интервал смены порта, секунд
           <input name="interval" class="mono" value="{{if $c.PortRotation}}{{$c.PortRotation}}{{else}}{{.DefaultRotation}}{{end}}" placeholder="{{.DefaultRotation}}" inputmode="numeric">
           <small>Число или диапазон, от 10 секунд. Каждые N секунд клиент переходит на новый порт и шлёт новый хендшейк с I-пакетами.</small>
         </label>
-        <p class="muted small">Официальные приложения AmneziaVPN и AmneziaWG не импортируют конфиг со строкой <code>PortRotation</code>. Включайте только для устройств с форком.</p>
+        <p class="muted small">Вместо фиксированных байт в конфиг попадает <code>I1 = &lt;quic sni=…&gt;</code>: каждый хендшейк выглядит как новое подключение HTTP/3, а конфиг помещается в QR-код. Официальные приложения AmneziaVPN и AmneziaWG такой конфиг (и строку <code>PortRotation</code>) не импортируют — включайте только для устройств с форком.</p>
         <div><button class="btn">Сохранить</button></div>
       </form>
     </details>

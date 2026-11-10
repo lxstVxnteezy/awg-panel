@@ -298,14 +298,18 @@ func TestClientPortRotation(t *testing.T) {
 	if !strings.Contains(conf, "PortRotation = 120-300\n") {
 		t.Fatalf("client config lacks PortRotation:\n%s", conf)
 	}
+	// a fork client builds its own Initials: one tag instead of fixed bytes
+	if !strings.Contains(conf, "\nI1 = <quic sni=vpn.example.com>\n") || strings.Contains(conf, "I2 =") || strings.Contains(conf, "<b 0x") {
+		t.Fatalf("fork client I-packets:\n%s", conf)
+	}
 	if core.conf != serverConf {
 		t.Fatal("port rotation changed the server config")
 	}
 	if err := p.SetClientPortRotation(ctx, id, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, conf, _ = p.ClientConfig(ctx, id); strings.Contains(conf, "PortRotation") {
-		t.Fatal("PortRotation left after turning it off")
+	if _, conf, _ = p.ClientConfig(ctx, id); strings.Contains(conf, "PortRotation") || !strings.Contains(conf, "I1 = <b 0x") {
+		t.Fatal("fork settings left after turning them off")
 	}
 }
 
