@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/awg"
+	"github.com/lxstVxnteezy/awg-panel/internal/host"
 	"github.com/lxstVxnteezy/awg-panel/internal/panel"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 	"github.com/lxstVxnteezy/awg-panel/internal/tlsutil"
@@ -126,7 +127,7 @@ func serve(args []string) error {
 	}
 	defer st.Close()
 
-	p := &panel.Panel{Store: st, Core: awg.New(cfg.Interface, cfg.ConfDir)}
+	p := &panel.Panel{Store: st, Core: awg.New(cfg.Interface, cfg.ConfDir), Host: host.New(awg.ExecRunner{})}
 	secure := cfg.TLSCert != ""
 	ui, err := web.New(p, cfg.BasePath, secure)
 	if err != nil {

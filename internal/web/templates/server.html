@@ -24,6 +24,38 @@
   {{template "serverfields" .}}
 </section>
 
+{{with .Host}}
+<section class="card">
+  <h2>Система</h2>
+  {{if .RebootRequired}}
+  <div class="msg warn">Нужна перезагрузка: обновления установлены, но работает старое ядро или старые библиотеки{{if .RebootPackages}} ({{range $i, $p := .RebootPackages}}{{if $i}}, {{end}}{{$p}}{{end}}){{end}}.
+    Исправления безопасности — например, по CVE ядра Linux — начинают действовать только после перезагрузки.</div>
+  {{end}}
+  <dl class="rows">
+    {{if .OS}}<div><dt>ОС</dt><dd>{{.OS}}</dd></div>{{end}}
+    <div><dt>Ядро Linux</dt><dd class="mono">{{if .Kernel}}{{.Kernel}}{{else}}—{{end}}</dd></div>
+    {{if .Uptime}}<div><dt>Работает без перезагрузки</dt><dd class="mono">{{uptime .Uptime}}</dd></div>{{end}}
+    <div><dt>Автообновления безопасности</dt><dd>
+      {{if eq .AutoUpdates "on"}}<span class="state state-ok"><span class="dot"></span>включены</span>
+      {{else if eq .AutoUpdates "off"}}<span class="state state-warn"><span class="dot"></span>выключены</span>
+      {{else if eq .AutoUpdates "missing"}}<span class="state state-warn"><span class="dot"></span>не установлены</span>
+      {{else}}<span class="state state-info"><span class="dot"></span>неизвестно</span>{{end}}
+    </dd></div>
+  </dl>
+  {{if or (eq .AutoUpdates "off") (eq .AutoUpdates "missing")}}
+  <p class="muted small">Включить: <code>apt install unattended-upgrades &amp;&amp; dpkg-reconfigure -plow unattended-upgrades</code> или запустить установщик панели с <code>--update</code>.
+    Обновления ставятся сами, а перезагрузку для нового ядра вы делаете здесь, когда удобно.</p>
+  {{end}}
+  {{if .CanReboot}}
+  <form method="post" action="{{base}}server/reboot"
+    data-confirm="Все клиенты отключатся на одну-две минуты. Интерфейс и панель поднимутся сами, клиенты переподключатся без действий с их стороны."
+    data-confirm-title="Перезагрузить сервер?" data-confirm-ok="Перезагрузить" data-confirm-danger>
+    <button class="{{if .RebootRequired}}btn{{else}}btn secondary{{end}}">{{icon "power"}}Перезагрузить сервер</button>
+  </form>
+  {{end}}
+</section>
+{{end}}
+
 <section class="card">
   <h2>Обновить маскировку</h2>
   <p>Сгенерировать заново H1–H4, S1–S4, junk, ключ header protection и I-пакеты всех клиентов. Помогает, если параметры попали в чёрный список DPI. Ключи клиентов не меняются, но <b>каждый клиент должен заново импортировать конфиг</b>.</p>

@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/awg"
+	"github.com/lxstVxnteezy/awg-panel/internal/host"
 	"github.com/lxstVxnteezy/awg-panel/internal/panel"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 )
@@ -44,6 +46,7 @@ type env struct {
 	c    *http.Client
 	core *fakeCore
 	st   *store.Store
+	p    *panel.Panel
 }
 
 func newEnv(t *testing.T) *env {
@@ -59,14 +62,15 @@ func newEnv(t *testing.T) *env {
 	}
 	st.UpsertAdmin(context.Background(), "admin", hash)
 	core := &fakeCore{}
-	ui, err := New(&panel.Panel{Store: st, Core: core}, basePath, false)
+	p := &panel.Panel{Store: st, Core: core}
+	ui, err := New(p, basePath, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(ui.Handler())
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)
-	return &env{srv: srv, core: core, st: st, c: &http.Client{Jar: jar}}
+	return &env{srv: srv, core: core, st: st, p: p, c: &http.Client{Jar: jar}}
 }
 
 // post submits a form the way a browser on the panel page does.
@@ -314,6 +318,40 @@ func TestReissueAndForkClient(t *testing.T) {
 	body(e.post(t, "clients/1/port-rotation", url.Values{}))
 	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "PortRotation") {
 		t.Fatal("rotation not turned off")
+	}
+}
+
+type fakeHost struct {
+	info     host.Info
+	rebooted bool
+}
+
+func (f *fakeHost) Info(context.Context) host.Info { return f.info }
+func (f *fakeHost) Reboot(context.Context) error   { f.rebooted = true; return nil }
+
+func TestSystemCard(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	if _, b := e.get(t, "server"); strings.Contains(b, "Ядро Linux") {
+		t.Fatal("system card shown without host access")
+	}
+	if b := body(e.post(t, "server/reboot", nil)); strings.Contains(b, "перезагружается") {
+		t.Fatal("reboot accepted without host access")
+	}
+
+	h := &fakeHost{info: host.Info{OS: "Ubuntu 24.04.1 LTS", Kernel: "6.8.0-48-generic", Uptime: 50 * time.Hour,
+		RebootRequired: true, RebootPackages: []string{"linux-image-6.8.0-49-generic"}, AutoUpdates: host.AutoMissing, CanReboot: true}}
+	e.p.Host = h
+	_, b := e.get(t, "server")
+	for _, want := range []string{"6.8.0-48-generic", "2 дн 2 ч", "Нужна перезагрузка", "linux-image-6.8.0-49-generic", "не установлены", "Перезагрузить сервер"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("server page lacks %q", want)
+		}
+	}
+	if b := body(e.post(t, "server/reboot", nil)); !strings.Contains(b, "Сервер перезагружается") || !h.rebooted {
+		t.Fatalf("reboot: %s", firstMsg(b))
 	}
 }
 

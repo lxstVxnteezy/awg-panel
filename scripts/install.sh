@@ -3,12 +3,17 @@
 #
 #   sudo bash install.sh [--core kernel|go|go-fork] [--panel-binary PATH]
 #                        [--panel-port N] [--panel-no-tls] [--no-panel] [--update]
+#                        [--no-auto-updates]
 #
 #   --core-binary PATH  install this amneziawg-go build instead of building
 #              one (go / go-fork cores; for development and offline servers)
 #   --update   on an installed server: back up the database, rebuild tools
 #              and core, replace the panel, restart the panel and the
 #              interface (clients reconnect within seconds)
+#   --no-auto-updates  do not turn on unattended-upgrades (security
+#              updates are installed automatically by default; the server
+#              is never rebooted automatically, the panel shows when a
+#              reboot is needed)
 #
 # Cores:
 #   kernel   official amneziawg kernel module (DKMS, from the Amnezia PPA)
@@ -26,6 +31,7 @@ PANEL_PORT=""
 INSTALL_PANEL=1
 UPDATE=0
 PANEL_NO_TLS=0
+AUTO_UPDATES=1
 TOOLS_REPO=https://github.com/amnezia-vpn/amneziawg-tools
 GO_REPO_OFFICIAL=https://github.com/amnezia-vpn/amneziawg-go
 GO_REPO_FORK=https://github.com/lxstVxnteezy/amneziawg-go
@@ -45,7 +51,8 @@ while [ $# -gt 0 ]; do
 	--no-panel) INSTALL_PANEL=0; shift ;;
 	--panel-no-tls) PANEL_NO_TLS=1; shift ;;
 	--update) UPDATE=1; shift ;;
-	-h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+	--no-auto-updates) AUTO_UPDATES=0; shift ;;
+	-h|--help) sed -n '2,25p' "$0"; exit 0 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -69,6 +76,25 @@ install_packages() {
 	log "Installing packages"
 	apt-get update -qq
 	apt-get install -y -qq curl git ca-certificates build-essential iptables iproute2 jq >/dev/null
+}
+
+# Security updates install themselves; reboots stay manual (the panel
+# shows "reboot required" and has a button). A 20auto-upgrades the admin
+# already has is respected, whatever it says.
+enable_auto_updates() {
+	log "Enabling automatic security updates (unattended-upgrades)"
+	apt-get install -y -qq unattended-upgrades >/dev/null
+	local conf=/etc/apt/apt.conf.d/20auto-upgrades
+	if [ -f "$conf" ]; then
+		if ! apt-config dump | grep -q '^APT::Periodic::Unattended-Upgrade "[1-9]'; then
+			warn "$conf turns automatic updates off; leaving it (enable: dpkg-reconfigure -plow unattended-upgrades)"
+		fi
+		return
+	fi
+	cat >"$conf" <<-'EOF'
+	APT::Periodic::Update-Package-Lists "1";
+	APT::Periodic::Unattended-Upgrade "1";
+	EOF
 }
 
 install_go() {
@@ -228,6 +254,7 @@ if [ "$UPDATE" = 1 ]; then
 	backup_panel
 fi
 install_packages
+[ "$AUTO_UPDATES" = 1 ] && enable_auto_updates
 install_tools
 case "$CORE" in
 kernel) install_kernel_core ;;

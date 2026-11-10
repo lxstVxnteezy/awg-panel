@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/gen"
+	"github.com/lxstVxnteezy/awg-panel/internal/host"
 	"github.com/lxstVxnteezy/awg-panel/internal/panel"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 	qrcode "github.com/skip2/go-qrcode"
@@ -63,6 +64,7 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 		"icon":       func(name string) template.HTML { return iconHTML(s.base+"static/", name) },
 		"deviceIcon": deviceIcon,
 		"date":       ruDate,
+		"uptime":     uptime,
 		"clock":      clock,
 		"bytes":      humanBytes,
 		"int64":      func(n uint64) int64 { return int64(n) },
@@ -404,6 +406,7 @@ type serverPageData struct {
 	PubKey   string
 	Suggest  string // suggested level for the detected core
 	ConfPath string
+	Host     *host.Info // nil when the panel has no access to the host
 }
 
 func (s *Server) coreData(ctx context.Context, d *serverPageData) {
@@ -491,6 +494,10 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 		DNS: sv.DNS, MTU: sv.MTU, WAN: sv.WAN, SNI: sv.SNI, Level: string(sv.Obf.Level), DisableCookies: sv.DisableCookies,
 	}}
 	s.coreData(r.Context(), &d)
+	if s.p.Host != nil {
+		in := s.p.Host.Info(r.Context())
+		d.Host = &in
+	}
 	s.render(w, r, "server", "Сервер", true, d)
 }
 
@@ -520,6 +527,12 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 		err, ok = s.p.Restart(ctx), "Интерфейс перезапущен."
 	case "regenerate":
 		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."
+	case "reboot":
+		if s.p.Host == nil {
+			http.NotFound(w, r)
+			return
+		}
+		err, ok = s.p.Host.Reboot(ctx), "Сервер перезагружается. Панель снова откроется через одну-две минуты, клиенты переподключатся сами."
 	default:
 		http.NotFound(w, r)
 		return
@@ -992,6 +1005,18 @@ func ruDate(t time.Time) string {
 		return "—"
 	}
 	return fmt.Sprintf("%d %s %d", t.Day(), ruMonths[t.Month()-1], t.Year())
+}
+
+// uptime: "3 дн 4 ч", "5 ч 12 мин", "7 мин"
+func uptime(d time.Duration) string {
+	days, hours, mins := int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%d дн %d ч", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%d ч %d мин", hours, mins)
+	}
+	return fmt.Sprintf("%d мин", mins)
 }
 
 func clock(t time.Time) string {

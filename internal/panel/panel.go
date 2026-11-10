@@ -16,6 +16,7 @@ import (
 
 	"github.com/lxstVxnteezy/awg-panel/internal/awg"
 	"github.com/lxstVxnteezy/awg-panel/internal/gen"
+	"github.com/lxstVxnteezy/awg-panel/internal/host"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 )
 
@@ -34,9 +35,16 @@ type Core interface {
 	Diag(ctx context.Context) (*awg.Diag, error)
 }
 
+// Host is the server operating system (nil: not shown).
+type Host interface {
+	Info(ctx context.Context) host.Info
+	Reboot(ctx context.Context) error
+}
+
 type Panel struct {
 	Store *store.Store
 	Core  Core
+	Host  Host
 	mu    sync.Mutex // serializes config changes
 }
 
