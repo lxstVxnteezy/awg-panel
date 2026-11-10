@@ -48,7 +48,11 @@ type Panel struct {
 	// ProbePort is where the long transfer test listens on the server's
 	// tunnel address; 0 = off.
 	ProbePort int
-	mu        sync.Mutex // serializes config changes
+	// Resolve and LocalAddrs check the server's address; nil = the
+	// system resolver and the interfaces' addresses.
+	Resolve    Resolver
+	LocalAddrs []netip.Addr
+	mu         sync.Mutex // serializes config changes
 }
 
 // ApplyError means the core rejected the new configuration. The change was
@@ -523,6 +527,20 @@ func (p *Panel) ServerTunnelAddr(ctx context.Context) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	return a.Addr(), true
+}
+
+// Bootstrap brings the interface up when the server is set up but has no
+// config file yet: the panel was restored from a backup on a new machine.
+// An existing config is left alone, so a panel restart never drops clients.
+func (p *Panel) Bootstrap(ctx context.Context) error {
+	if _, err := p.Store.Server(ctx); err != nil {
+		return nil // not set up yet
+	}
+	if conf, err := p.Core.ReadConfig(); err != nil || conf != "" {
+		return err
+	}
+	log.Printf("no interface config: writing it from the database and bringing the interface up")
+	return p.Start(ctx)
 }
 
 // Interface control.

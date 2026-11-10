@@ -360,3 +360,24 @@ func TestProbeView(t *testing.T) {
 		t.Errorf("nothing acked: %q", text)
 	}
 }
+
+// Restored on a new machine: no config file yet, the interface comes up.
+// An existing config is never touched.
+func TestBootstrap(t *testing.T) {
+	ctx := context.Background()
+	p, core := newPanel(t)
+	if err := p.Bootstrap(ctx); err != nil || core.up {
+		t.Fatalf("not set up: %v up=%v", err, core.up)
+	}
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	core.up, core.actions = false, nil
+	if err := p.Bootstrap(ctx); err != nil || core.up || len(core.actions) != 0 {
+		t.Fatalf("existing config touched: %v %v", err, core.actions)
+	}
+	core.conf = ""
+	if err := p.Bootstrap(ctx); err != nil || !core.up || !strings.Contains(core.conf, "ListenPort = 443") {
+		t.Fatalf("restored machine: %v up=%v", err, core.up)
+	}
+}

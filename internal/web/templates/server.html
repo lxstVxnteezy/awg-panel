@@ -1,5 +1,6 @@
 {{define "content"}}
 {{with .Data}}
+{{template "health" .Health}}
 <section class="card">
   <h1>Сервер</h1>
   <div class="status">
@@ -9,6 +10,7 @@
   </div>
   <p class="muted">{{.Suggest}}</p>
   <p class="muted">Публичный ключ сервера: <code>{{.PubKey}}</code></p>
+  {{if .Address}}<ul class="checks">{{range .Address}}<li class="state-{{.Level}}"><span class="dot"></span><span>{{.Text}}</span></li>{{end}}</ul>{{end}}
   <div class="actions">
     {{if .Up}}
       <form method="post" action="{{base}}server/restart" class="inline"><button>Перезапустить</button></form>
@@ -22,6 +24,21 @@
 <section class="card">
   <h2>Настройки</h2>
   {{template "serverfields" .}}
+</section>
+
+<section class="card" id="move">
+  <h2>Если IP заблокировали</h2>
+  <p class="muted">Признак — на главной: «Все клиенты пропали одновременно». Сначала проверьте подключение из другой сети: блокировка бывает только у части операторов.</p>
+  <ol class="steps">
+    <li><b>Сохраните резервную копию</b> — в ней ключи сервера и всех клиентов, настройки и администраторы.
+      <a class="btn secondary small" href="{{base}}server/backup.db" download>{{icon "download"}}Скачать копию</a></li>
+    <li><b>Поднимите новый сервер</b> у другого хостера (лучше в другой подсети и AS) и восстановите на нём панель из копии:
+      <code>sudo bash install.sh --restore awg-panel-….db --panel-binary ./awg-panel</code>.
+      Логин и пароль — прежние, ключи клиентов не меняются, интерфейс поднимется сам.</li>
+    <li><b>Переведите клиентов.</b> {{if .EndpointIsIP}}Адрес сервера сейчас — IP, поэтому на новом сервере укажите новый адрес на странице «Сервер», и каждому клиенту придётся заново импортировать конфиг (удобнее всего по ссылке).
+      Заранее перейдите на домен — тогда при следующем переезде хватит одной A-записи.{{else}}Направьте A-запись {{.Form.Endpoint}} на новый IP. Клиенты подключатся сами после переподключения туннеля — импортировать ничего не нужно.{{end}}</li>
+  </ol>
+  <p class="muted small">Старый сервер после переезда лучше выключить: два сервера с одними ключами мешают друг другу.</p>
 </section>
 
 {{with .Host}}

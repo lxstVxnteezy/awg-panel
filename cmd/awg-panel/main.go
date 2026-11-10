@@ -110,6 +110,8 @@ func main() {
 		err = passwd(args)
 	case "backup":
 		err = backup(args)
+	case "restore":
+		err = restore(args)
 	case "version", "--version", "-v":
 		fmt.Println("awg-panel", version)
 	default:
@@ -121,7 +123,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: awg-panel {serve|init|passwd|backup|version} [-config /etc/awg-panel/panel.json]")
+	fmt.Fprintln(os.Stderr, "usage: awg-panel {serve|init|passwd|backup|restore|version} [-config /etc/awg-panel/panel.json]")
 	os.Exit(2)
 }
 
@@ -152,6 +154,9 @@ func serve(args []string) error {
 	interval := 30 * time.Second
 	if cfg.StatsIntervalSec > 0 {
 		interval = time.Duration(cfg.StatsIntervalSec) * time.Second
+	}
+	if err := p.Bootstrap(ctx); err != nil {
+		log.Printf("bringing the restored interface up: %v", err)
 	}
 	go p.CollectStats(ctx, interval)
 	if cfg.ProbePort > 0 {
@@ -317,6 +322,100 @@ func backup(args []string) error {
 		return err
 	}
 	fmt.Println(*out)
+	return nil
+}
+
+// restore puts a backup in place of the database: moving the panel with
+// every key to a new server when the old IP is blocked. The panel must be
+// stopped. The current database, if any, is backed up first. On the next
+// start the panel writes the interface config and brings it up.
+func restore(args []string) error {
+	fs := flag.NewFlagSet("restore", flag.ExitOnError)
+	cfgPath := fs.String("config", "/etc/awg-panel/panel.json", "panel config")
+	fs.Parse(args)
+	if fs.NArg() != 1 {
+		return errors.New("usage: awg-panel restore [-config panel.json] <backup.db>")
+	}
+	cfg, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if ln, err := net.Listen("tcp", cfg.Listen); err != nil {
+		return fmt.Errorf("the panel seems to be running (%s is busy): stop it first (systemctl stop awg-panel)", cfg.Listen)
+	} else {
+		ln.Close()
+	}
+	src, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(cfg.DB)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// check the copy where it will live: it opens, migrates to this
+	// version's schema and has an administrator
+	tmp := filepath.Join(dir, ".restore-"+randomString(8)+".db")
+	if err := os.WriteFile(tmp, src, 0o600); err != nil {
+		return err
+	}
+	defer func() {
+		for _, suf := range []string{"", "-wal", "-shm"} {
+			os.Remove(tmp + suf)
+		}
+	}()
+	st, err := store.Open(tmp)
+	if err != nil {
+		return fmt.Errorf("%s is not an awg-panel database: %w", fs.Arg(0), err)
+	}
+	ctx := context.Background()
+	admins, err := st.AdminCount(ctx)
+	if err == nil && admins == 0 {
+		err = errors.New("it has no administrator")
+	}
+	var clients []store.Client
+	if err == nil {
+		clients, err = st.Clients(ctx)
+	}
+	if err == nil {
+		// the counters of the new machine's interface start from zero
+		err = st.ResetCounterBaseline(ctx)
+	}
+	_, svErr := st.Server(ctx)
+	st.Close()
+	if err != nil {
+		return fmt.Errorf("%s: %w", fs.Arg(0), err)
+	}
+
+	if _, err := os.Stat(cfg.DB); err == nil {
+		cur, err := store.Open(cfg.DB)
+		if err != nil {
+			return fmt.Errorf("current database: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "backups"), 0o700); err != nil {
+			cur.Close()
+			return err
+		}
+		old := filepath.Join(dir, "backups", "panel-before-restore-"+time.Now().Format("20060102-150405")+".db")
+		err = cur.Backup(ctx, old)
+		cur.Close()
+		if err != nil {
+			return fmt.Errorf("backing up the current database: %w", err)
+		}
+		fmt.Println("previous database saved to", old)
+	}
+	// a stale WAL of the old database must not be replayed onto the new one
+	for _, suf := range []string{"-wal", "-shm"} {
+		os.Remove(cfg.DB + suf)
+	}
+	if err := os.Rename(tmp, cfg.DB); err != nil {
+		return err
+	}
+	if svErr != nil {
+		fmt.Printf("restored: %d clients; the server is not set up in this backup\n", len(clients))
+	} else {
+		fmt.Printf("restored: server and %d clients. Start the panel: it brings the interface up with the old keys\n", len(clients))
+	}
 	return nil
 }
 

@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,7 +64,11 @@ func newEnv(t *testing.T) *env {
 	}
 	st.UpsertAdmin(context.Background(), "admin", hash)
 	core := &fakeCore{}
-	p := &panel.Panel{Store: st, Core: core}
+	p := &panel.Panel{Store: st, Core: core,
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.5")}, nil
+		},
+		LocalAddrs: []netip.Addr{netip.MustParseAddr("203.0.113.5")}}
 	ui, err := New(p, basePath, false)
 	if err != nil {
 		t.Fatal(err)
@@ -351,6 +357,79 @@ func TestProbeCard(t *testing.T) {
 			t.Errorf("client page lacks %q", want)
 		}
 	}
+}
+
+func TestMoveAndHealth(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+	body(e.post(t, "clients", url.Values{"name": {"laptop"}}))
+
+	_, b := e.get(t, "server")
+	for _, want := range []string{"vpn.example.com → 203.0.113.5 — это этот сервер", "Если IP заблокировали", "Направьте A-запись vpn.example.com"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("server page lacks %q", want)
+		}
+	}
+	if _, b := e.get(t, ""); strings.Contains(b, "пропали одновременно") {
+		t.Fatal("alarm with nobody connected")
+	}
+
+	// the backup download is a working database with the same server
+	res, err := e.c.Get(e.srv.URL + basePath + "server/backup.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.HasPrefix(string(raw), "SQLite format 3") {
+		t.Fatalf("backup: %d, %d bytes", res.StatusCode, len(raw))
+	}
+	path := filepath.Join(t.TempDir(), "copy.db")
+	os.WriteFile(path, raw, 0o600)
+	cp, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cp.Close()
+	orig, _ := e.st.Server(context.Background())
+	if got, err := cp.Server(context.Background()); err != nil || got.Keys != orig.Keys {
+		t.Fatal("backup lacks the server keys")
+	}
+	if cs, _ := cp.Clients(context.Background()); len(cs) != 2 {
+		t.Fatalf("backup has %d clients", len(cs))
+	}
+
+	// both clients were online and went silent together
+	e.core.up = true
+	ago := time.Now().Add(-20 * time.Minute)
+	e.st.UpdateStats(context.Background(), []store.PeerStat{
+		{PublicKey: mustClient(t, e, 1).Keys.Public, LastHandshake: ago},
+		{PublicKey: mustClient(t, e, 2).Keys.Public, LastHandshake: ago.Add(-2 * time.Minute)},
+	})
+	for _, page := range []string{"", "diagnostics", "server"} {
+		if _, b := e.get(t, page); !strings.Contains(b, "Все клиенты пропали одновременно (2,") {
+			t.Errorf("%q page does not raise the alarm", page)
+		}
+	}
+
+	// an IP endpoint: moving means re-importing configs
+	body(e.post(t, "server", url.Values{"endpoint": {"203.0.113.5"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "sni": {"vpn.example.com"}}))
+	if _, b := e.get(t, "server"); !strings.Contains(b, "Адрес сервера — IP") || !strings.Contains(b, "заново импортировать конфиг (удобнее всего по ссылке)") {
+		t.Error("IP endpoint not warned about")
+	}
+}
+
+func mustClient(t *testing.T, e *env, id int64) store.Client {
+	t.Helper()
+	c, err := e.st.Client(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func TestSystemCard(t *testing.T) {

@@ -3,13 +3,17 @@
 #
 #   sudo bash install.sh [--core kernel|go|go-fork] [--panel-binary PATH]
 #                        [--panel-port N] [--panel-no-tls] [--no-panel] [--update]
-#                        [--no-auto-updates]
+#                        [--no-auto-updates] [--restore BACKUP.db]
 #
 #   --core-binary PATH  install this amneziawg-go build instead of building
 #              one (go / go-fork cores; for development and offline servers)
 #   --update   on an installed server: back up the database, rebuild tools
 #              and core, replace the panel, restart the panel and the
 #              interface (clients reconnect within seconds)
+#   --restore BACKUP.db  move a panel to this server: install as usual,
+#              then put the backup (Сервер → Скачать копию, or awg-panel
+#              backup) in place. Server and client keys, settings and the
+#              admin login stay the same; the interface comes up on start
 #   --no-auto-updates  do not turn on unattended-upgrades (security
 #              updates are installed automatically by default; the server
 #              is never rebooted automatically, the panel shows when a
@@ -32,6 +36,7 @@ INSTALL_PANEL=1
 UPDATE=0
 PANEL_NO_TLS=0
 AUTO_UPDATES=1
+RESTORE=""
 TOOLS_REPO=https://github.com/amnezia-vpn/amneziawg-tools
 GO_REPO_OFFICIAL=https://github.com/amnezia-vpn/amneziawg-go
 GO_REPO_FORK=https://github.com/lxstVxnteezy/amneziawg-go
@@ -52,12 +57,18 @@ while [ $# -gt 0 ]; do
 	--panel-no-tls) PANEL_NO_TLS=1; shift ;;
 	--update) UPDATE=1; shift ;;
 	--no-auto-updates) AUTO_UPDATES=0; shift ;;
-	-h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+	--restore) RESTORE="$2"; shift 2 ;;
+	-h|--help) sed -n '2,29p' "$0"; exit 0 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
 
 case "$CORE" in kernel|go|go-fork) ;; *) die "--core must be kernel, go or go-fork" ;; esac
+if [ -n "$RESTORE" ]; then
+	[ -f "$RESTORE" ] || die "--restore: no such file $RESTORE"
+	[ "$UPDATE" = 0 ] && [ "$INSTALL_PANEL" = 1 ] || die "--restore cannot be combined with --update or --no-panel"
+	RESTORE=$(cd "$(dirname "$RESTORE")" && pwd)/$(basename "$RESTORE")
+fi
 [ "$(id -u)" -eq 0 ] || die "run as root"
 . /etc/os-release
 case "$ID" in ubuntu|debian) ;; *) die "unsupported OS $ID: Ubuntu or Debian only" ;; esac
@@ -232,6 +243,16 @@ install_panel() {
 	else
 		: >/etc/default/awg-panel
 	fi
+	if [ -n "$RESTORE" ]; then
+		log "Restoring the panel from $RESTORE"
+		[ "$HAVE_SYSTEMD" = 1 ] && systemctl stop awg-panel 2>/dev/null || true
+		/usr/local/bin/awg-panel restore -config /etc/awg-panel/panel.json "$RESTORE" ||
+			die "restore failed; the panel was not started"
+		CREDS=$(printf 'Panel:    %s://<server-ip>:%s%s\nLogin:    as on the old server\n' \
+			"$(jq -r 'if .tls_cert then "https" else "http" end' /etc/awg-panel/panel.json)" \
+			"$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://')" \
+			"$(jq -r '.base_path' /etc/awg-panel/panel.json)")
+	fi
 	if [ "$HAVE_SYSTEMD" = 1 ]; then
 		systemctl daemon-reload
 		systemctl enable --now awg-panel >/dev/null
@@ -279,6 +300,14 @@ if [ "$INSTALL_PANEL" = 1 ]; then
 	log "Done. Core: $CORE"
 	if [ -n "$CREDS" ]; then
 		echo "$CREDS" | sed "s/<server-ip>/${IP:-<server-ip>}/"
+	fi
+	if [ -n "$RESTORE" ]; then
+		echo
+		echo "Restored from $RESTORE: same server and client keys. Next:"
+		echo "  - open the VPN UDP port if a firewall is on (ufw allow <port>/udp)"
+		echo "  - point the server's domain (A record) to ${IP:-this server}; clients reconnect by themselves"
+		echo "  - with an IP address as the endpoint, change it on the Сервер page and re-send the configs"
+		echo "  - turn the old server off: two servers with the same keys get in each other's way"
 	fi
 	echo
 	PORT_=$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://')
