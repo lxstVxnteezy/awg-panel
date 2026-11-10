@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/awg"
 	"github.com/lxstVxnteezy/awg-panel/internal/gen"
@@ -305,5 +306,53 @@ func TestClientPortRotation(t *testing.T) {
 	}
 	if _, conf, _ = p.ClientConfig(ctx, id); strings.Contains(conf, "PortRotation") {
 		t.Fatal("PortRotation left after turning it off")
+	}
+}
+
+func TestProbeView(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newPanel(t)
+	if p.ProbeURL(ctx) != "" {
+		t.Fatal("probe URL before setup")
+	}
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	if p.ProbeURL(ctx) != "" {
+		t.Fatal("probe URL while the probe is off")
+	}
+	p.ProbePort = 8088
+	if got := p.ProbeURL(ctx); got != "http://10.66.66.1:8088/" {
+		t.Fatalf("probe URL %q", got)
+	}
+	id, _ := p.AddClient(ctx, "phone")
+	start := time.Now().Add(-time.Hour)
+	runs := []store.ProbeRun{
+		{ClientID: id, StartedAt: start, Duration: 20*time.Second + 400*time.Millisecond, Requested: 50 << 20, Acked: 16 << 10,
+			Progress: 400 * time.Millisecond, Result: store.ProbeStalled},
+		{ClientID: id, StartedAt: start.Add(time.Minute), Duration: 10 * time.Second, Requested: 50 << 20, Acked: 50 << 20,
+			Progress: 10 * time.Second, Result: store.ProbeComplete},
+	}
+	for _, r := range runs {
+		if err := p.Store.AddProbeRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := p.ClientProbe(ctx, id)
+	if len(v.Runs) != 2 || v.Runs[0].Level != "ok" || v.Runs[1].Level != "bad" {
+		t.Fatalf("runs: %+v", v.Runs)
+	}
+	if v.Runs[0].Text != "Дошло всё: 50.0 МБ за 10.0 с, 41.9 Мбит/с" {
+		t.Errorf("complete: %q", v.Runs[0].Text)
+	}
+	if v.Runs[1].Text != "Встала на 16.0 КБ из 50.0 МБ через 0.4 с после начала и не продолжилась 20.0 с" {
+		t.Errorf("stalled: %q", v.Runs[1].Text)
+	}
+	c, _ := p.Store.Client(ctx, id)
+	if r := p.DiagnoseClient(ctx, c).Report; !strings.Contains(r, "Встала на 16.0 КБ") {
+		t.Errorf("report lacks the stalled run:\n%s", r)
+	}
+	if _, text := DescribeProbe(store.ProbeRun{Requested: 1 << 20, Duration: 21 * time.Second, Result: store.ProbeStalled}); !strings.Contains(text, "Не дошло ничего") {
+		t.Errorf("nothing acked: %q", text)
 	}
 }

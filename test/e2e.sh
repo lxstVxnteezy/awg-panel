@@ -156,6 +156,23 @@ LINK=$(curlp -L -d "" "${P}clients/1/sub-new" | sed -n 's#.*<textarea class="sub
 case "$LINK" in *"$BASE"*) echo "link reveals the admin path"; exit 1 ;; esac
 docker exec "$SRV" curl -fsSk "$LINK/config" | grep -q '^\[Interface\]' || { echo "link does not give the config"; exit 1; }
 
+echo "== long transfer test through the tunnel"
+docker exec "$CLI" curl -fsS -o /dev/null --max-time 60 "http://10.66.66.1:8088/test?mb=20" ||
+	{ echo "probe download failed"; docker exec "$SRV" tail -5 /var/log/awg-panel.log; exit 1; }
+wait_stage 1 "Дошло всё: 20.0 МБ"
+
+echo "== long transfer test: the path freezes after 64 KB"
+# like the throttling the TSPU review describes: the server's data stop
+# arriving after some volume; the panel must say where it stalled
+FREEZE=(OUTPUT -o awg0 -p tcp --sport 8088 -m connbytes --connbytes 65536: --connbytes-dir reply --connbytes-mode bytes -j DROP)
+if docker exec "$SRV" iptables -I "${FREEZE[@]}" 2>/dev/null; then
+	docker exec "$CLI" curl -sS -o /dev/null --max-time 45 "http://10.66.66.1:8088/test?mb=20" || true
+	wait_stage 1 "Встала на"
+	docker exec "$SRV" iptables -D "${FREEZE[@]}"
+else
+	echo "no connbytes match in this kernel: stall case skipped"
+fi
+
 echo "== update: backup, new binary, data kept"
 docker exec "$SRV" bash /mnt/e2e/install.sh --update --core "$CORE" "${CORE_ARGS[@]}" --panel-binary /mnt/e2e/awg-panel >/dev/null
 docker exec "$SRV" bash -c 'ls /var/lib/awg-panel/backups/panel-*.db' >/dev/null || { echo "no backup after update"; exit 1; }

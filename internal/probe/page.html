@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Проверка канала</title>
+<style>
+  :root { --bg: #000; --card: #111; --line: #2b2b2b; --text: #f2f2f2; --muted: #a3a3a3; --accent: #b59af5; --ok: #43d9ae; --bad: #f2727a; }
+  @media (prefers-color-scheme: light) { :root { --bg: #f6f6f6; --card: #fff; --line: #ddd; --text: #151515; --muted: #5c5c5c; --accent: #6a46d6; --ok: #138a67; --bad: #c6303a; } .btn { color: #fff !important; } }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 32px 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+  h1 { font-size: 24px; margin: 0 0 8px; }
+  p { margin: 0 0 14px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .mono, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; overflow-wrap: anywhere; }
+  .btn { display: inline-block; background: var(--accent); color: #0b0b0b; border: 0; border-radius: 10px; padding: 11px 18px; font: 600 15px system-ui, sans-serif; cursor: pointer; text-decoration: none; }
+  .btn[disabled] { opacity: .5; cursor: default; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 18px 0 10px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  #status { min-height: 24px; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+<section class="card">
+  <h1>Проверка канала</h1>
+  {{if .Known}}
+  <p class="muted">Устройство: <b>{{.Name}}</b> · <span class="mono">{{.Address}}</span></p>
+  <p>Сервер отдаст {{.MB}} МБ через VPN и запишет, сколько дошло и где передача остановилась. Короткий ping и хендшейк этого не покажут: замедление часто начинается после первых десятков килобайт.</p>
+  <button class="btn" id="start" type="button" data-mb="{{.MB}}" hidden>Начать проверку</button>
+  <noscript><a class="btn" href="/test?mb={{.MB}}">Скачать {{.MB}} МБ</a></noscript>
+  <div class="bar" aria-hidden="true"><div id="fill"></div></div>
+  <p id="status" role="status"></p>
+  <p class="muted">Результат появится в панели на странице этого клиента. Данные никуда не сохраняются на устройстве.
+    С компьютера можно так: <code>curl -o /dev/null http://{{.Host}}/test?mb={{.MB}}</code></p>
+  {{else}}
+  <p class="bad">Этот адрес не принадлежит включённому клиенту VPN.</p>
+  <p class="muted">Откройте страницу на устройстве, подключённом к VPN этого сервера.</p>
+  {{end}}
+</section>
+</main>
+<script src="/probe.js"></script>
+</body>
+</html>

@@ -598,6 +598,7 @@ type clientPageData struct {
 	DefaultRotation string
 	SubLink         string // full URL, "" if the client has none
 	Diag            panel.ClientDiag
+	Probe           panel.ProbeView
 }
 
 // maxQRBytes is what a QR code can carry at the lowest error correction.
@@ -623,6 +624,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		d.SubLink = s.subURL(r, c.SubToken)
 	}
 	d.Diag = s.p.DiagnoseClient(r.Context(), c)
+	d.Probe = s.p.ClientProbe(r.Context(), c.ID)
 	if !d.QR {
 		d.QRError = fmt.Sprintf("Конфиг (%s) больше, чем помещается в QR-код (около %s): его увеличивают I-пакеты маскировки. Используйте файл или ссылку.",
 			humanBytes(int64(len(conf))), humanBytes(maxQRBytes))

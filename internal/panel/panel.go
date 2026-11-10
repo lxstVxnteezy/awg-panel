@@ -45,7 +45,10 @@ type Panel struct {
 	Store *store.Store
 	Core  Core
 	Host  Host
-	mu    sync.Mutex // serializes config changes
+	// ProbePort is where the long transfer test listens on the server's
+	// tunnel address; 0 = off.
+	ProbePort int
+	mu        sync.Mutex // serializes config changes
 }
 
 // ApplyError means the core rejected the new configuration. The change was
@@ -98,7 +101,7 @@ func (p *Panel) change(ctx context.Context, kind applyKind, fn func(s *store.Sto
 		if kind == applyNone {
 			return nil
 		}
-		conf, err := renderServer(ctx, s)
+		conf, err := renderServer(ctx, s, p.ProbePort)
 		if err != nil {
 			return err
 		}
@@ -468,7 +471,7 @@ func (p *Panel) ClientConfig(ctx context.Context, id int64) (store.Client, strin
 }
 
 // renderServer renders the server config with the enabled clients.
-func renderServer(ctx context.Context, s *store.Store) (string, error) {
+func renderServer(ctx context.Context, s *store.Store, probePort int) (string, error) {
 	sv, err := s.Server(ctx)
 	if err != nil {
 		return "", err
@@ -489,15 +492,38 @@ func renderServer(ctx context.Context, s *store.Store) (string, error) {
 	}
 	return gen.ServerConfig(gen.Server{
 		PrivateKey: sv.Keys.Private, Address: addr, ListenPort: sv.ListenPort, MTU: sv.MTU,
-		WAN: sv.WAN, DisableCookies: sv.DisableCookies, Obf: sv.Obf,
+		WAN: sv.WAN, DisableCookies: sv.DisableCookies, ProbePort: probePort, Obf: sv.Obf,
 	}, peers), nil
+}
+
+// ProbeURL is the long transfer test page as a client inside the tunnel
+// opens it; "" when the test is off or the server is not set up.
+func (p *Panel) ProbeURL(ctx context.Context) string {
+	addr, ok := p.ServerTunnelAddr(ctx)
+	if !ok || p.ProbePort <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("http://%s:%d/", addr, p.ProbePort)
+}
+
+// ServerTunnelAddr is the server's own address inside the tunnel.
+func (p *Panel) ServerTunnelAddr(ctx context.Context) (netip.Addr, bool) {
+	sv, err := p.Store.Server(ctx)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	a, err := sv.Address()
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return a.Addr(), true
 }
 
 // Interface control.
 func (p *Panel) Start(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	conf, err := renderServer(ctx, p.Store)
+	conf, err := renderServer(ctx, p.Store, p.ProbePort)
 	if err != nil {
 		return err
 	}

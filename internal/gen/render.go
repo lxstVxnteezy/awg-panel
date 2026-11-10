@@ -14,7 +14,11 @@ type Server struct {
 	MTU            int
 	WAN            string // uplink for NAT; "" detects it at PostUp time
 	DisableCookies bool   // 3.1+
-	Obf            Obfuscation
+	// ProbePort is the panel's long transfer test (TCP on the server's
+	// tunnel address); 0 = off. Accepted on the tunnel interface even
+	// when ufw drops incoming connections.
+	ProbePort int
+	Obf       Obfuscation
 }
 
 // Peer is a client as the server sees it.
@@ -95,10 +99,14 @@ func ServerConfig(s Server, peers []Peer) string {
 	// -I, not -A: with ufw/Docker the FORWARD policy is DROP and appended
 	// rules may never be reached. %i is the interface name.
 	nat := func(op string) string {
-		return fmt.Sprintf("iptables %[1]s FORWARD -i %%i -j ACCEPT; "+
+		rules := fmt.Sprintf("iptables %[1]s FORWARD -i %%i -j ACCEPT; "+
 			"iptables %[1]s FORWARD -o %%i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; "+
 			"iptables -t nat %[1]s POSTROUTING -s %[2]s -o %[3]s -j MASQUERADE",
 			op, subnet, wan)
+		if s.ProbePort > 0 {
+			rules += fmt.Sprintf("; iptables %s INPUT -i %%i -p tcp --dport %d -j ACCEPT", op, s.ProbePort)
+		}
+		return rules
 	}
 	fmt.Fprintf(&w, "PostUp = sysctl -w net.ipv4.ip_forward=1; %s\n", nat("-I"))
 	fmt.Fprintf(&w, "PostDown = %s\n", nat("-D"))

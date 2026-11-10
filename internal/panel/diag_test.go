@@ -113,7 +113,7 @@ func TestReportHidesAddressesAndKeys(t *testing.T) {
 	keys := gen.NewKeyPair()
 	c := store.Client{Keys: keys, Enabled: true, PSK: "secret-psk"}
 	st := Stage{Title: "x", Evidence: []string{"последний адрес клиента: 198.51.100.7"}}
-	r := Report(c, st, "amneziawg-go (форк)", store.Server{ListenPort: 443, MTU: 1280}, time.Now())
+	r := Report(c, st, "amneziawg-go (форк)", store.Server{ListenPort: 443, MTU: 1280}, nil, time.Now())
 	if strings.Contains(r, "198.51.100.7") || !strings.Contains(r, "198.51.x.x") {
 		t.Fatalf("address not masked:\n%s", r)
 	}

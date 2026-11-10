@@ -27,6 +27,7 @@ import (
 	"github.com/lxstVxnteezy/awg-panel/internal/awg"
 	"github.com/lxstVxnteezy/awg-panel/internal/host"
 	"github.com/lxstVxnteezy/awg-panel/internal/panel"
+	"github.com/lxstVxnteezy/awg-panel/internal/probe"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 	"github.com/lxstVxnteezy/awg-panel/internal/tlsutil"
 	"github.com/lxstVxnteezy/awg-panel/internal/web"
@@ -45,6 +46,9 @@ type Config struct {
 	ConfDir   string `json:"conf_dir"`  // /etc/amnezia/amneziawg
 	// StatsIntervalSec is how often counters are polled (default 30).
 	StatsIntervalSec int `json:"stats_interval_sec,omitempty"`
+	// ProbePort is the TCP port of the long transfer test on the server's
+	// tunnel address (default 8088, -1 turns it off).
+	ProbePort int `json:"probe_port,omitempty"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -61,6 +65,14 @@ func loadConfig(path string) (Config, error) {
 	}
 	if c.ConfDir == "" {
 		c.ConfDir = "/etc/amnezia/amneziawg"
+	}
+	switch {
+	case c.ProbePort == 0:
+		c.ProbePort = probe.DefaultPort
+	case c.ProbePort < 0:
+		c.ProbePort = 0
+	case c.ProbePort > 65535:
+		return c, fmt.Errorf("%s: probe_port %d out of range", path, c.ProbePort)
 	}
 	if c.Listen == "" || c.DB == "" {
 		return c, fmt.Errorf("%s: listen and db are required", path)
@@ -127,7 +139,8 @@ func serve(args []string) error {
 	}
 	defer st.Close()
 
-	p := &panel.Panel{Store: st, Core: awg.New(cfg.Interface, cfg.ConfDir), Host: host.New(awg.ExecRunner{})}
+	p := &panel.Panel{Store: st, Core: awg.New(cfg.Interface, cfg.ConfDir), Host: host.New(awg.ExecRunner{}),
+		ProbePort: cfg.ProbePort}
 	secure := cfg.TLSCert != ""
 	ui, err := web.New(p, cfg.BasePath, secure)
 	if err != nil {
@@ -141,6 +154,9 @@ func serve(args []string) error {
 		interval = time.Duration(cfg.StatsIntervalSec) * time.Second
 	}
 	go p.CollectStats(ctx, interval)
+	if cfg.ProbePort > 0 {
+		go probe.New(st, cfg.ProbePort).Run(ctx, p.ServerTunnelAddr)
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,

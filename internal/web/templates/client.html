@@ -86,6 +86,21 @@
       <p class="muted small">Отчёт для чата или issue: без ключей, адреса скрыты.</p>
     </section>
 
+    {{with .Probe}}{{if .URL}}
+    <section class="card">
+      <h2>Проверка длинной передачи</h2>
+      <p class="muted">Короткий ping и хендшейк не показывают замедление, которое начинается после первых килобайт. Подключите это устройство к VPN и откройте на нём
+        <a class="mono" href="{{.URL}}" rel="noreferrer">{{.URL}}</a> — сервер отдаст 50 МБ и запишет, сколько дошло и где передача встала.</p>
+      <p class="muted small">С компьютера: <code>curl -o /dev/null {{.URL}}test?mb=50</code>. Страница открывается только через туннель и только с адреса этого клиента.
+        Если она не открывается при работающем VPN, нажмите «Перезапустить» на странице «Сервер»: интерфейс получит правило, разрешающее порт проверки.</p>
+      {{if .Runs}}
+      <ul class="runs">
+        {{range .Runs}}<li class="state-{{.Level}}"><span class="dot"></span><span class="mono run-at">{{date .At}} {{clock .At}}</span><span>{{.Text}}</span></li>{{end}}
+      </ul>
+      {{else}}<p class="muted small">Проверок ещё не было.</p>{{end}}
+    </section>
+    {{end}}{{end}}
+
     <details class="card fold">
       <summary>{{icon "settings"}}<span>Расширенные настройки</span>{{icon "chevron"}}</summary>
       <form method="post" action="{{base}}clients/{{$c.ID}}/port-rotation" class="fold-body rotation">

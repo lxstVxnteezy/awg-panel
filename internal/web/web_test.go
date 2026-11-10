@@ -329,6 +329,26 @@ type fakeHost struct {
 func (f *fakeHost) Info(context.Context) host.Info { return f.info }
 func (f *fakeHost) Reboot(context.Context) error   { f.rebooted = true; return nil }
 
+func TestProbeCard(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+	if _, b := e.get(t, "clients/1"); strings.Contains(b, "Проверка длинной передачи") {
+		t.Fatal("probe card while the probe is off")
+	}
+	e.p.ProbePort = 8088
+	e.st.AddProbeRun(context.Background(), store.ProbeRun{ClientID: 1, StartedAt: time.Now(), Duration: 21 * time.Second,
+		Requested: 50 << 20, Acked: 16 << 10, Progress: time.Second, Result: store.ProbeStalled})
+	_, b := e.get(t, "clients/1")
+	for _, want := range []string{"Проверка длинной передачи", "http://10.66.66.1:8088/", "Встала на 16.0 КБ"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("client page lacks %q", want)
+		}
+	}
+}
+
 func TestSystemCard(t *testing.T) {
 	e := newEnv(t)
 	e.login(t)
