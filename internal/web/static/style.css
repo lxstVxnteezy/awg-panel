@@ -476,3 +476,6 @@ ol.steps { margin: 12px 0; padding-left: 22px; }
 ol.steps li { margin-bottom: 12px; line-height: 1.55; }
 ol.steps .btn { margin-top: 6px; }
 ol.steps code { overflow-wrap: anywhere; }
+
+/* addresses must not break mid-way in tables */
+.clients td code { white-space: nowrap; }
