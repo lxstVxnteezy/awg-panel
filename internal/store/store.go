@@ -89,6 +89,18 @@ CREATE TABLE IF NOT EXISTS clients (
 		session_start  INTEGER NOT NULL
 	);
 	CREATE INDEX client_samples_client_at ON client_samples(client_id, at);`,
+	// 5: long transfer tests run by clients from inside the tunnel
+	`CREATE TABLE probe_runs (
+		id          INTEGER PRIMARY KEY,
+		client_id   INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+		started_at  INTEGER NOT NULL,
+		duration_ms INTEGER NOT NULL,
+		requested   INTEGER NOT NULL,
+		acked       INTEGER NOT NULL,
+		progress_ms INTEGER NOT NULL,
+		result      TEXT NOT NULL
+	);
+	CREATE INDEX probe_runs_client ON probe_runs(client_id, started_at);`,
 }
 
 func migrate(db *sql.DB) error {
@@ -603,6 +615,75 @@ func (s *Store) Samples(ctx context.Context, clientID int64, since time.Time) ([
 		}
 		x.At, x.LastTransport, x.SessionStart = time.Unix(at, 0), timeOrZero(lt), timeOrZero(ss)
 		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// ClientByAddress finds a client by its tunnel address.
+func (s *Store) ClientByAddress(ctx context.Context, addr netip.Addr) (Client, error) {
+	c, err := scanClient(s.q.QueryRowContext(ctx, `SELECT `+clientCols+` FROM clients WHERE address = ?`, addr.String()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+// ProbeResult is how a long transfer test ended.
+type ProbeResult string
+
+const (
+	ProbeComplete ProbeResult = "complete" // everything was acknowledged
+	ProbeStalled  ProbeResult = "stalled"  // acknowledgements stopped: the path stalls
+	ProbeAborted  ProbeResult = "aborted"  // the client closed the connection while data flowed
+)
+
+// ProbeRun is one long transfer test: how much of Requested the client
+// acknowledged (TCP), and when the last progress happened.
+type ProbeRun struct {
+	ClientID  int64
+	StartedAt time.Time
+	Duration  time.Duration // until the end or the stall was declared
+	Requested int64
+	Acked     int64
+	Progress  time.Duration // from the start to the last acknowledged byte
+	Result    ProbeResult
+}
+
+// MaxProbeRuns is how many runs are kept per client.
+const MaxProbeRuns = 20
+
+func (s *Store) AddProbeRun(ctx context.Context, r ProbeRun) error {
+	return s.InTx(ctx, func(s *Store) error {
+		if _, err := s.q.ExecContext(ctx, `INSERT INTO probe_runs(client_id, started_at, duration_ms, requested, acked, progress_ms, result)
+			VALUES(?, ?, ?, ?, ?, ?, ?)`, r.ClientID, r.StartedAt.UnixMilli(), r.Duration.Milliseconds(), r.Requested,
+			r.Acked, r.Progress.Milliseconds(), string(r.Result)); err != nil {
+			return err
+		}
+		_, err := s.q.ExecContext(ctx, `DELETE FROM probe_runs WHERE client_id = ? AND id NOT IN
+			(SELECT id FROM probe_runs WHERE client_id = ? ORDER BY started_at DESC, id DESC LIMIT ?)`, r.ClientID, r.ClientID, MaxProbeRuns)
+		return err
+	})
+}
+
+// ProbeRuns returns a client's latest runs, newest first.
+func (s *Store) ProbeRuns(ctx context.Context, clientID int64, limit int) ([]ProbeRun, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT started_at, duration_ms, requested, acked, progress_ms, result FROM probe_runs
+		WHERE client_id = ? ORDER BY started_at DESC, id DESC LIMIT ?`, clientID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProbeRun
+	for rows.Next() {
+		var at, dur, prog int64
+		var res string
+		r := ProbeRun{ClientID: clientID}
+		if err := rows.Scan(&at, &dur, &r.Requested, &r.Acked, &prog, &res); err != nil {
+			return nil, err
+		}
+		r.StartedAt, r.Duration, r.Progress, r.Result = time.UnixMilli(at), time.Duration(dur)*time.Millisecond,
+			time.Duration(prog)*time.Millisecond, ProbeResult(res)
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

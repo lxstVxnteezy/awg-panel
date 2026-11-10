@@ -179,6 +179,11 @@ func IPackets(level Level, sni string) ([]string, error) {
 	return out, nil
 }
 
+// QUICTag is the I-packet of clients on the lxstVxnteezy fork: the client
+// builds a fresh QUIC Initial flight for sni before every handshake.
+// Official clients reject it.
+func QUICTag(sni string) string { return "<quic sni=" + sni + ">" }
+
 var defaultSNIs = []string{"www.google.com", "yandex.ru", "vk.com"}
 
 // DefaultSNI picks the SNI for an endpoint: the endpoint itself when it is

@@ -10,17 +10,22 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/gen"
+	"github.com/lxstVxnteezy/awg-panel/internal/host"
 	"github.com/lxstVxnteezy/awg-panel/internal/panel"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 	qrcode "github.com/skip2/go-qrcode"
@@ -63,6 +68,7 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 		"icon":       func(name string) template.HTML { return iconHTML(s.base+"static/", name) },
 		"deviceIcon": deviceIcon,
 		"date":       ruDate,
+		"uptime":     uptime,
 		"clock":      clock,
 		"bytes":      humanBytes,
 		"int64":      func(n uint64) int64 { return int64(n) },
@@ -115,6 +121,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+b+"server", s.auth(s.serverPage))
 	mux.HandleFunc("POST "+b+"server", s.auth(s.updateServer))
 	mux.HandleFunc("POST "+b+"server/{action}", s.auth(s.serverAction))
+	mux.HandleFunc("GET "+b+"server/backup.db", s.auth(s.downloadBackup))
 	mux.HandleFunc("GET "+b+"diagnostics", s.auth(s.diagnosticsPage))
 	mux.HandleFunc("GET "+b+"account", s.auth(s.accountPage))
 	mux.HandleFunc("POST "+b+"account", s.auth(s.changePassword))
@@ -395,15 +402,19 @@ func levelOptions() []levelOption {
 }
 
 type serverPageData struct {
-	Form     serverForm
-	Levels   []levelOption
-	Core     string
-	Tools    string
-	Up       bool
-	SetUp    bool
-	PubKey   string
-	Suggest  string // suggested level for the detected core
-	ConfPath string
+	Form         serverForm
+	Levels       []levelOption
+	Core         string
+	Tools        string
+	Up           bool
+	SetUp        bool
+	PubKey       string
+	Suggest      string // suggested level for the detected core
+	ConfPath     string
+	Host         *host.Info // nil when the panel has no access to the host
+	Health       panel.Health
+	Address      []panel.AddressCheck
+	EndpointIsIP bool
 }
 
 func (s *Server) coreData(ctx context.Context, d *serverPageData) {
@@ -491,6 +502,14 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 		DNS: sv.DNS, MTU: sv.MTU, WAN: sv.WAN, SNI: sv.SNI, Level: string(sv.Obf.Level), DisableCookies: sv.DisableCookies,
 	}}
 	s.coreData(r.Context(), &d)
+	if s.p.Host != nil {
+		in := s.p.Host.Info(r.Context())
+		d.Host = &in
+	}
+	d.Health = s.p.ServerHealth(r.Context())
+	d.Address = s.p.CheckServerAddresses(r.Context())
+	_, ipErr := netip.ParseAddr(sv.Endpoint)
+	d.EndpointIsIP = ipErr == nil
 	s.render(w, r, "server", "Сервер", true, d)
 }
 
@@ -520,6 +539,12 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 		err, ok = s.p.Restart(ctx), "Интерфейс перезапущен."
 	case "regenerate":
 		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."
+	case "reboot":
+		if s.p.Host == nil {
+			http.NotFound(w, r)
+			return
+		}
+		err, ok = s.p.Host.Reboot(ctx), "Сервер перезагружается. Панель снова откроется через одну-две минуты, клиенты переподключатся сами."
 	default:
 		http.NotFound(w, r)
 		return
@@ -531,9 +556,37 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, "server", flash{OK: ok})
 }
 
+// downloadBackup sends a consistent copy of the database: every key of the
+// server and the clients. It is what `install.sh --restore` takes on a new
+// server when the old IP is blocked.
+func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request) {
+	dir, err := os.MkdirTemp("", "awgp-backup-")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "panel.db")
+	if err := s.p.Store.Backup(r.Context(), path); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="awg-panel-%s.db"`, s.now().Format("20060102-1504")))
+	w.Header().Set("Cache-Control", "no-store")
+	io.Copy(w, f)
+}
+
 // ---- clients ----
 
 type clientsPageData struct {
+	Health  panel.Health
 	Server  store.Server
 	Rows    []panel.ClientRow
 	HasDiag bool // the core reports activity separately from handshakes
@@ -560,6 +613,7 @@ func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
 	info := s.p.Core.Detect(r.Context())
 	s.render(w, r, "clients", "Клиенты", true, clientsPageData{
 		Server: sv, Rows: rows, HasDiag: hasDiag, Up: s.p.Core.IsUp(r.Context()), Core: info.Kind(), Tools: info.Tools,
+		Health: s.p.ServerHealth(r.Context()),
 	})
 }
 
@@ -585,6 +639,7 @@ type clientPageData struct {
 	DefaultRotation string
 	SubLink         string // full URL, "" if the client has none
 	Diag            panel.ClientDiag
+	Probe           panel.ProbeView
 }
 
 // maxQRBytes is what a QR code can carry at the lowest error correction.
@@ -610,6 +665,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		d.SubLink = s.subURL(r, c.SubToken)
 	}
 	d.Diag = s.p.DiagnoseClient(r.Context(), c)
+	d.Probe = s.p.ClientProbe(r.Context(), c.ID)
 	if !d.QR {
 		d.QRError = fmt.Sprintf("Конфиг (%s) больше, чем помещается в QR-код (около %s): его увеличивают I-пакеты маскировки. Используйте файл или ссылку.",
 			humanBytes(int64(len(conf))), humanBytes(maxQRBytes))
@@ -702,9 +758,9 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		err = s.p.SetClientPortRotation(ctx, id, rang)
-		msg = "Смена порта выключена: конфиг подходит для любых приложений."
+		msg = "Режим форка выключен: конфиг подходит для любых приложений."
 		if rang != "" {
-			msg = "Смена порта включена. Этот конфиг импортируется только в AmneziaWG lxst (форк)."
+			msg = "Режим форка включён: смена порта и I-пакеты, которые клиент собирает сам. Этот конфиг импортируется только в AmneziaWG lxst (форк)."
 		}
 	default:
 		http.NotFound(w, r)
@@ -925,6 +981,7 @@ type diagnosticsPageData struct {
 	Rows      []diagRow
 	Foreign   []panel.ForeignSource
 	Up        bool
+	Health    panel.Health
 }
 
 func (s *Server) diagnosticsPage(w http.ResponseWriter, r *http.Request) {
@@ -945,6 +1002,7 @@ func (s *Server) diagnosticsPage(w http.ResponseWriter, r *http.Request) {
 		data.Rows = append(data.Rows, diagRow{Client: c, Stage: panel.Diagnose(c, d, samples, now)})
 	}
 	data.Foreign = panel.ForeignSources(clients, d, now)
+	data.Health = panel.ServerHealth(clients, d, data.Up, now)
 	s.render(w, r, "diagnostics", "Диагностика", true, data)
 }
 
@@ -992,6 +1050,18 @@ func ruDate(t time.Time) string {
 		return "—"
 	}
 	return fmt.Sprintf("%d %s %d", t.Day(), ruMonths[t.Month()-1], t.Year())
+}
+
+// uptime: "3 дн 4 ч", "5 ч 12 мин", "7 мин"
+func uptime(d time.Duration) string {
+	days, hours, mins := int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%d дн %d ч", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%d ч %d мин", hours, mins)
+	}
+	return fmt.Sprintf("%d мин", mins)
 }
 
 func clock(t time.Time) string {

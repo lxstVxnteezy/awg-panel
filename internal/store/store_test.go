@@ -247,3 +247,42 @@ func TestBackupIsComplete(t *testing.T) {
 		t.Fatal("backup overwrote an existing file")
 	}
 }
+
+func TestProbeRuns(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	id, err := s.AddClient(ctx, Client{Name: "phone", Keys: gen.NewKeyPair(), PSK: gen.NewPSK(),
+		Address: netip.MustParseAddr("10.66.66.2"), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := s.ClientByAddress(ctx, netip.MustParseAddr("10.66.66.2")); err != nil || c.ID != id {
+		t.Fatalf("by address: %v %v", c.ID, err)
+	}
+	if _, err := s.ClientByAddress(ctx, netip.MustParseAddr("10.66.66.3")); err != ErrNotFound {
+		t.Fatalf("unknown address: %v", err)
+	}
+	start := time.UnixMilli(1_800_000_000_000)
+	for i := 0; i < MaxProbeRuns+5; i++ {
+		r := ProbeRun{ClientID: id, StartedAt: start.Add(time.Duration(i) * time.Minute), Duration: 21 * time.Second,
+			Requested: 50 << 20, Acked: int64(i) * 1000, Progress: 1500 * time.Millisecond, Result: ProbeStalled}
+		if err := s.AddProbeRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs, err := s.ProbeRuns(ctx, id, 100)
+	if err != nil || len(runs) != MaxProbeRuns {
+		t.Fatalf("kept %d runs: %v", len(runs), err)
+	}
+	last := runs[0]
+	if last.Acked != int64(MaxProbeRuns+4)*1000 || last.Progress != 1500*time.Millisecond || last.Result != ProbeStalled ||
+		!last.StartedAt.Equal(start.Add(time.Duration(MaxProbeRuns+4)*time.Minute)) {
+		t.Fatalf("newest run: %+v", last)
+	}
+	if err := s.DeleteClient(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if runs, _ := s.ProbeRuns(ctx, id, 100); len(runs) != 0 {
+		t.Fatal("runs survived the client")
+	}
+}

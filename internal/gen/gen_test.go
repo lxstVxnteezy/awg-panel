@@ -221,6 +221,21 @@ func TestServerConfigNAT(t *testing.T) {
 	}
 }
 
+func TestServerConfigProbePort(t *testing.T) {
+	obf, _ := NewObfuscation(Level31)
+	sv := Server{PrivateKey: NewKeyPair().Private, Address: netip.MustParsePrefix("10.66.66.1/24"), ListenPort: 443, MTU: 1280, Obf: obf}
+	if conf := ServerConfig(sv, nil); strings.Contains(conf, "INPUT") {
+		t.Error("probe rule without a probe port")
+	}
+	sv.ProbePort = 8088
+	conf := ServerConfig(sv, nil)
+	for _, want := range []string{"iptables -I INPUT -i %i -p tcp --dport 8088 -j ACCEPT", "iptables -D INPUT -i %i -p tcp --dport 8088 -j ACCEPT"} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("server config lacks %q", want)
+		}
+	}
+}
+
 func TestDefaultSNI(t *testing.T) {
 	if sni, mismatch := DefaultSNI("VPN.Example.com"); sni != "vpn.example.com" || mismatch {
 		t.Errorf("domain endpoint: %q %v", sni, mismatch)
@@ -239,6 +254,18 @@ func TestValidWAN(t *testing.T) {
 	for _, bad := range []string{"", "eth0; rm -rf /", "$(id)", "a b", "averyveryverylongname"} {
 		if ValidWAN(bad) {
 			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestLegacyLevels(t *testing.T) {
+	for _, l := range Levels {
+		want := l == Level10 || l == Level15 || l == Level20
+		if l.Legacy() != want {
+			t.Errorf("%s: Legacy() = %v", l, l.Legacy())
+		}
+		if want && !strings.Contains(l.Describe(), "Уязвим") {
+			t.Errorf("%s: description does not warn: %q", l, l.Describe())
 		}
 	}
 }

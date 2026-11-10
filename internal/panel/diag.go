@@ -292,7 +292,7 @@ func MaskIP(a netip.Addr) string {
 
 // Report is an incident card without keys and with masked addresses, to
 // paste into a chat or an issue.
-func Report(c store.Client, st Stage, core string, sv store.Server, now time.Time) string {
+func Report(c store.Client, st Stage, core string, sv store.Server, runs []store.ProbeRun, now time.Time) string {
 	var w strings.Builder
 	fmt.Fprintf(&w, "Время: %s\n", now.Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintf(&w, "Ядро: %s; уровень AWG %s; порт %d/udp; MTU %d\n", core, sv.Obf.Level, sv.ListenPort, sv.MTU)
@@ -308,6 +308,13 @@ func Report(c store.Client, st Stage, core string, sv store.Server, now time.Tim
 			}
 		}
 		fmt.Fprintf(&w, "- %s\n", e)
+	}
+	if len(runs) > 0 {
+		w.WriteString("Проверка длинной передачи:\n")
+		for _, r := range runs {
+			_, text := DescribeProbe(r)
+			fmt.Fprintf(&w, "- %s: %s\n", r.StartedAt.Format("2006-01-02 15:04"), text)
+		}
 	}
 	w.WriteString("Заполните сами: регион, оператор (ASN), тип доступа (мобильный/домашний), версия клиента, что меняли перед сбоем, работает ли из другой сети.\n")
 	return w.String()
@@ -397,7 +404,8 @@ func (p *Panel) DiagnoseClient(ctx context.Context, c store.Client) ClientDiag {
 	now := time.Now()
 	st := Diagnose(c, d, samples, now)
 	sv, _ := p.Store.Server(ctx)
-	cd := ClientDiag{Stage: st, Report: Report(c, st, p.Core.Detect(ctx).Kind(), sv, now), Available: d != nil,
+	runs, _ := p.Store.ProbeRuns(ctx, c.ID, 3)
+	cd := ClientDiag{Stage: st, Report: Report(c, st, p.Core.Detect(ctx).Kind(), sv, runs, now), Available: d != nil,
 		Activity: ActivityOf(c, d)}
 	if d != nil {
 		if pd, ok := d.Peers[c.Keys.Public]; ok {

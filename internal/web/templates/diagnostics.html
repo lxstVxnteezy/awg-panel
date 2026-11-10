@@ -1,5 +1,6 @@
 {{define "content"}}
 {{with .Data}}
+{{template "health" .Health}}
 <section class="card">
   <h1>Диагностика</h1>
   <p class="muted">Где ломается соединение каждого клиента, с точки зрения сервера. Ядро: <b>{{.Core}}</b>.</p>

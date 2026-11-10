@@ -16,6 +16,7 @@ import (
 
 	"github.com/lxstVxnteezy/awg-panel/internal/awg"
 	"github.com/lxstVxnteezy/awg-panel/internal/gen"
+	"github.com/lxstVxnteezy/awg-panel/internal/host"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 )
 
@@ -34,10 +35,24 @@ type Core interface {
 	Diag(ctx context.Context) (*awg.Diag, error)
 }
 
+// Host is the server operating system (nil: not shown).
+type Host interface {
+	Info(ctx context.Context) host.Info
+	Reboot(ctx context.Context) error
+}
+
 type Panel struct {
 	Store *store.Store
 	Core  Core
-	mu    sync.Mutex // serializes config changes
+	Host  Host
+	// ProbePort is where the long transfer test listens on the server's
+	// tunnel address; 0 = off.
+	ProbePort int
+	// Resolve and LocalAddrs check the server's address; nil = the
+	// system resolver and the interfaces' addresses.
+	Resolve    Resolver
+	LocalAddrs []netip.Addr
+	mu         sync.Mutex // serializes config changes
 }
 
 // ApplyError means the core rejected the new configuration. The change was
@@ -90,7 +105,7 @@ func (p *Panel) change(ctx context.Context, kind applyKind, fn func(s *store.Sto
 		if kind == applyNone {
 			return nil
 		}
-		conf, err := renderServer(ctx, s)
+		conf, err := renderServer(ctx, s, p.ProbePort)
 		if err != nil {
 			return err
 		}
@@ -177,6 +192,9 @@ func (in *SetupInput) validate() ([]Warning, error) {
 		} else if in.SNI, err = gen.NormalizeSNI(in.SNI); err != nil {
 			return nil, fmt.Errorf("SNI: %w", err)
 		}
+	}
+	if in.Level.Legacy() {
+		warns = append(warns, Warning(fmt.Sprintf("Уровень %s уязвим к блокировкам: Amnezia сообщает, что 1.5 и 2.0 уже блокируются, и рекомендует 3.1. Оставляйте его, только если старые клиенты или ядро не понимают 3.x.", in.Level)))
 	}
 	if in.DisableCookies {
 		warns = append(warns, "Cookies отключены: у сервера нет защиты от флуда хендшейками.")
@@ -449,15 +467,21 @@ func (p *Panel) ClientConfig(ctx context.Context, id int64) (store.Client, strin
 	if err != nil {
 		return c, "", err
 	}
+	ipk := c.IPackets
+	if c.PortRotation != "" && sv.Obf.Level.HasIPackets() && sv.SNI != "" {
+		// the fork builds a new QUIC Initial before every handshake instead
+		// of resending the same bytes (and the config fits a QR code)
+		ipk = []string{gen.QUICTag(sv.SNI)}
+	}
 	return c, gen.ClientConfig(gen.Client{
 		PrivateKey: c.Keys.Private, PSK: c.PSK, Address: c.Address, DNS: sv.DNS, MTU: sv.MTU,
-		IPackets: c.IPackets, ServerPublicKey: sv.Keys.Public, Endpoint: gen.HostPort(sv.Endpoint, sv.ListenPort),
+		IPackets: ipk, ServerPublicKey: sv.Keys.Public, Endpoint: gen.HostPort(sv.Endpoint, sv.ListenPort),
 		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, Obf: sv.Obf,
 	}), nil
 }
 
 // renderServer renders the server config with the enabled clients.
-func renderServer(ctx context.Context, s *store.Store) (string, error) {
+func renderServer(ctx context.Context, s *store.Store, probePort int) (string, error) {
 	sv, err := s.Server(ctx)
 	if err != nil {
 		return "", err
@@ -478,15 +502,52 @@ func renderServer(ctx context.Context, s *store.Store) (string, error) {
 	}
 	return gen.ServerConfig(gen.Server{
 		PrivateKey: sv.Keys.Private, Address: addr, ListenPort: sv.ListenPort, MTU: sv.MTU,
-		WAN: sv.WAN, DisableCookies: sv.DisableCookies, Obf: sv.Obf,
+		WAN: sv.WAN, DisableCookies: sv.DisableCookies, ProbePort: probePort, Obf: sv.Obf,
 	}, peers), nil
+}
+
+// ProbeURL is the long transfer test page as a client inside the tunnel
+// opens it; "" when the test is off or the server is not set up.
+func (p *Panel) ProbeURL(ctx context.Context) string {
+	addr, ok := p.ServerTunnelAddr(ctx)
+	if !ok || p.ProbePort <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("http://%s:%d/", addr, p.ProbePort)
+}
+
+// ServerTunnelAddr is the server's own address inside the tunnel.
+func (p *Panel) ServerTunnelAddr(ctx context.Context) (netip.Addr, bool) {
+	sv, err := p.Store.Server(ctx)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	a, err := sv.Address()
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return a.Addr(), true
+}
+
+// Bootstrap brings the interface up when the server is set up but has no
+// config file yet: the panel was restored from a backup on a new machine.
+// An existing config is left alone, so a panel restart never drops clients.
+func (p *Panel) Bootstrap(ctx context.Context) error {
+	if _, err := p.Store.Server(ctx); err != nil {
+		return nil // not set up yet
+	}
+	if conf, err := p.Core.ReadConfig(); err != nil || conf != "" {
+		return err
+	}
+	log.Printf("no interface config: writing it from the database and bringing the interface up")
+	return p.Start(ctx)
 }
 
 // Interface control.
 func (p *Panel) Start(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	conf, err := renderServer(ctx, p.Store)
+	conf, err := renderServer(ctx, p.Store, p.ProbePort)
 	if err != nil {
 		return err
 	}

@@ -6,12 +6,16 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/awg"
+	"github.com/lxstVxnteezy/awg-panel/internal/host"
 	"github.com/lxstVxnteezy/awg-panel/internal/panel"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 )
@@ -44,6 +48,7 @@ type env struct {
 	c    *http.Client
 	core *fakeCore
 	st   *store.Store
+	p    *panel.Panel
 }
 
 func newEnv(t *testing.T) *env {
@@ -59,14 +64,19 @@ func newEnv(t *testing.T) *env {
 	}
 	st.UpsertAdmin(context.Background(), "admin", hash)
 	core := &fakeCore{}
-	ui, err := New(&panel.Panel{Store: st, Core: core}, basePath, false)
+	p := &panel.Panel{Store: st, Core: core,
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.5")}, nil
+		},
+		LocalAddrs: []netip.Addr{netip.MustParseAddr("203.0.113.5")}}
+	ui, err := New(p, basePath, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(ui.Handler())
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)
-	return &env{srv: srv, core: core, st: st, c: &http.Client{Jar: jar}}
+	return &env{srv: srv, core: core, st: st, p: p, c: &http.Client{Jar: jar}}
 }
 
 // post submits a form the way a browser on the panel page does.
@@ -298,11 +308,15 @@ func TestReissueAndForkClient(t *testing.T) {
 	}
 
 	b = body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {""}}))
-	if !strings.Contains(b, "Смена порта включена") {
+	if !strings.Contains(b, "Режим форка включён") {
 		t.Fatalf("enable rotation: %s", firstMsg(b))
 	}
 	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "PortRotation = 120-300") {
 		t.Fatal("default interval not in the config")
+	}
+	// without fixed Initials the config fits a QR code
+	if res, _ := e.get(t, "clients/1/qr.png"); res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("no QR for a fork client: %d", res.StatusCode)
 	}
 	if _, list := e.get(t, ""); !strings.Contains(list, ">форк<") {
 		t.Fatal("no fork tag in the client list")
@@ -314,6 +328,133 @@ func TestReissueAndForkClient(t *testing.T) {
 	body(e.post(t, "clients/1/port-rotation", url.Values{}))
 	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "PortRotation") {
 		t.Fatal("rotation not turned off")
+	}
+}
+
+type fakeHost struct {
+	info     host.Info
+	rebooted bool
+}
+
+func (f *fakeHost) Info(context.Context) host.Info { return f.info }
+func (f *fakeHost) Reboot(context.Context) error   { f.rebooted = true; return nil }
+
+func TestProbeCard(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+	if _, b := e.get(t, "clients/1"); strings.Contains(b, "Проверка длинной передачи") {
+		t.Fatal("probe card while the probe is off")
+	}
+	e.p.ProbePort = 8088
+	e.st.AddProbeRun(context.Background(), store.ProbeRun{ClientID: 1, StartedAt: time.Now(), Duration: 21 * time.Second,
+		Requested: 50 << 20, Acked: 16 << 10, Progress: time.Second, Result: store.ProbeStalled})
+	_, b := e.get(t, "clients/1")
+	for _, want := range []string{"Проверка длинной передачи", "http://10.66.66.1:8088/", "Встала на 16.0 КБ"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("client page lacks %q", want)
+		}
+	}
+}
+
+func TestMoveAndHealth(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+	body(e.post(t, "clients", url.Values{"name": {"laptop"}}))
+
+	_, b := e.get(t, "server")
+	for _, want := range []string{"vpn.example.com → 203.0.113.5 — это этот сервер", "Если IP заблокировали", "Направьте A-запись vpn.example.com"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("server page lacks %q", want)
+		}
+	}
+	if _, b := e.get(t, ""); strings.Contains(b, "пропали одновременно") {
+		t.Fatal("alarm with nobody connected")
+	}
+
+	// the backup download is a working database with the same server
+	res, err := e.c.Get(e.srv.URL + basePath + "server/backup.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.HasPrefix(string(raw), "SQLite format 3") {
+		t.Fatalf("backup: %d, %d bytes", res.StatusCode, len(raw))
+	}
+	path := filepath.Join(t.TempDir(), "copy.db")
+	os.WriteFile(path, raw, 0o600)
+	cp, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cp.Close()
+	orig, _ := e.st.Server(context.Background())
+	if got, err := cp.Server(context.Background()); err != nil || got.Keys != orig.Keys {
+		t.Fatal("backup lacks the server keys")
+	}
+	if cs, _ := cp.Clients(context.Background()); len(cs) != 2 {
+		t.Fatalf("backup has %d clients", len(cs))
+	}
+
+	// both clients were online and went silent together
+	e.core.up = true
+	ago := time.Now().Add(-20 * time.Minute)
+	e.st.UpdateStats(context.Background(), []store.PeerStat{
+		{PublicKey: mustClient(t, e, 1).Keys.Public, LastHandshake: ago},
+		{PublicKey: mustClient(t, e, 2).Keys.Public, LastHandshake: ago.Add(-2 * time.Minute)},
+	})
+	for _, page := range []string{"", "diagnostics", "server"} {
+		if _, b := e.get(t, page); !strings.Contains(b, "Все клиенты пропали одновременно (2,") {
+			t.Errorf("%q page does not raise the alarm", page)
+		}
+	}
+
+	// an IP endpoint: moving means re-importing configs
+	body(e.post(t, "server", url.Values{"endpoint": {"203.0.113.5"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "sni": {"vpn.example.com"}}))
+	if _, b := e.get(t, "server"); !strings.Contains(b, "Адрес сервера — IP") || !strings.Contains(b, "заново импортировать конфиг (удобнее всего по ссылке)") {
+		t.Error("IP endpoint not warned about")
+	}
+}
+
+func mustClient(t *testing.T, e *env, id int64) store.Client {
+	t.Helper()
+	c, err := e.st.Client(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestSystemCard(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	if _, b := e.get(t, "server"); strings.Contains(b, "Ядро Linux") {
+		t.Fatal("system card shown without host access")
+	}
+	if b := body(e.post(t, "server/reboot", nil)); strings.Contains(b, "перезагружается") {
+		t.Fatal("reboot accepted without host access")
+	}
+
+	h := &fakeHost{info: host.Info{OS: "Ubuntu 24.04.1 LTS", Kernel: "6.8.0-48-generic", Uptime: 50 * time.Hour,
+		RebootRequired: true, RebootPackages: []string{"linux-image-6.8.0-49-generic"}, AutoUpdates: host.AutoMissing, CanReboot: true}}
+	e.p.Host = h
+	_, b := e.get(t, "server")
+	for _, want := range []string{"6.8.0-48-generic", "2 дн 2 ч", "Нужна перезагрузка", "linux-image-6.8.0-49-generic", "не установлены", "Перезагрузить сервер"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("server page lacks %q", want)
+		}
+	}
+	if b := body(e.post(t, "server/reboot", nil)); !strings.Contains(b, "Сервер перезагружается") || !h.rebooted {
+		t.Fatalf("reboot: %s", firstMsg(b))
 	}
 }
 

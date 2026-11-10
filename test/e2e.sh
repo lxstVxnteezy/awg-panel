@@ -12,11 +12,12 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d)
 NET=awg-e2e
 SRV=awg-e2e-server
+SRV2=awg-e2e-server2
 CLI=awg-e2e-client
 IMAGE=ubuntu:24.04
 
 cleanup() {
-	docker rm -f "$SRV" "$CLI" >/dev/null 2>&1 || true
+	docker rm -f "$SRV" "$SRV2" "$CLI" >/dev/null 2>&1 || true
 	docker network rm "$NET" >/dev/null 2>&1 || true
 	rm -rf "$WORK"
 }
@@ -156,6 +157,23 @@ LINK=$(curlp -L -d "" "${P}clients/1/sub-new" | sed -n 's#.*<textarea class="sub
 case "$LINK" in *"$BASE"*) echo "link reveals the admin path"; exit 1 ;; esac
 docker exec "$SRV" curl -fsSk "$LINK/config" | grep -q '^\[Interface\]' || { echo "link does not give the config"; exit 1; }
 
+echo "== long transfer test through the tunnel"
+docker exec "$CLI" curl -fsS -o /dev/null --max-time 60 "http://10.66.66.1:8088/test?mb=20" ||
+	{ echo "probe download failed"; docker exec "$SRV" tail -5 /var/log/awg-panel.log; exit 1; }
+wait_stage 1 "Дошло всё: 20.0 МБ"
+
+echo "== long transfer test: the path freezes after 64 KB"
+# like the throttling the TSPU review describes: the server's data stop
+# arriving after some volume; the panel must say where it stalled
+FREEZE=(OUTPUT -o awg0 -p tcp --sport 8088 -m connbytes --connbytes 65536: --connbytes-dir reply --connbytes-mode bytes -j DROP)
+if docker exec "$SRV" iptables -I "${FREEZE[@]}" 2>/dev/null; then
+	docker exec "$CLI" curl -sS -o /dev/null --max-time 45 "http://10.66.66.1:8088/test?mb=20" || true
+	wait_stage 1 "Встала на"
+	docker exec "$SRV" iptables -D "${FREEZE[@]}"
+else
+	echo "no connbytes match in this kernel: stall case skipped"
+fi
+
 echo "== update: backup, new binary, data kept"
 docker exec "$SRV" bash /mnt/e2e/install.sh --update --core "$CORE" "${CORE_ARGS[@]}" --panel-binary /mnt/e2e/awg-panel >/dev/null
 docker exec "$SRV" bash -c 'ls /var/lib/awg-panel/backups/panel-*.db' >/dev/null || { echo "no backup after update"; exit 1; }
@@ -166,5 +184,24 @@ sleep 2
 docker exec "$SRV" rm -f /tmp/jar
 curlp -o /dev/null -d "username=admin" --data-urlencode "password=$PASS" "${P}login"
 curlp "${P}api/clients" | grep -q '"id":1' || { echo "client lost in the update"; exit 1; }
+
+echo "== move: the IP is blocked, the panel moves to a new server with every key"
+curlp -o "/tmp/move.db" "${P}server/backup.db"
+docker cp "$SRV:/tmp/move.db" "$WIN_WORK/move.db"
+run "$SRV2"
+docker exec "$SRV2" bash /mnt/e2e/install.sh --restore /mnt/e2e/move.db --core "$CORE" "${CORE_ARGS[@]}" \
+	--panel-binary /mnt/e2e/awg-panel --panel-port 8080 --no-auto-updates | tee "$WORK/move.log"
+grep -q 'Login:    as on the old server' "$WORK/move.log" || { echo "restore output unexpected"; exit 1; }
+docker exec -d "$SRV2" bash -c 'set -a; . /etc/default/awg-panel; exec awg-panel serve >/var/log/awg-panel.log 2>&1'
+sleep 3
+docker exec "$SRV2" awg show awg0 peers | grep -q . || { echo "restored interface did not come up"; docker exec "$SRV2" cat /var/log/awg-panel.log; exit 1; }
+docker exec "$SRV" bash -c 'pkill -x awg-panel; awg-quick down awg0' >/dev/null 2>&1 || true
+# the client changes only the address: its keys are still valid
+docker exec "$CLI" bash -c "sed -i 's#^Endpoint = .*#Endpoint = $SRV2:443#' /etc/amnezia/amneziawg/e2e0.conf"
+docker exec "$CLI" bash -c 'export WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go; awg-quick down e2e0 >/dev/null 2>&1; awg-quick up e2e0 >/dev/null 2>&1'
+docker exec "$CLI" ping -c 3 -W 3 10.66.66.1 >/dev/null || { echo "client cannot reach the moved server with its old keys"; exit 1; }
+P2="https://127.0.0.1:8080$(sed -n 's#^Panel: *https://[^/]*\(/.*\)#\1#p' "$WORK/move.log")"
+docker exec "$SRV2" curl -fsSk -c /tmp/jar -o /dev/null -H "Origin: https://127.0.0.1:8080" -d "username=admin" --data-urlencode "password=$PASS" "${P2}login"
+docker exec "$SRV2" curl -fsSk -b /tmp/jar "${P2}api/clients" | grep -q '"id":1' || { echo "old admin login or clients lost in the move"; exit 1; }
 
 echo "== PASS ($CORE)"

@@ -86,18 +86,33 @@
       <p class="muted small">Отчёт для чата или issue: без ключей, адреса скрыты.</p>
     </section>
 
+    {{with .Probe}}{{if .URL}}
+    <section class="card">
+      <h2>Проверка длинной передачи</h2>
+      <p class="muted">Короткий ping и хендшейк не показывают замедление, которое начинается после первых килобайт. Подключите это устройство к VPN и откройте на нём
+        <a class="mono" href="{{.URL}}" rel="noreferrer">{{.URL}}</a> — сервер отдаст 50 МБ и запишет, сколько дошло и где передача встала.</p>
+      <p class="muted small">С компьютера: <code>curl -o /dev/null {{.URL}}test?mb=50</code>. Страница открывается только через туннель и только с адреса этого клиента.
+        Если она не открывается при работающем VPN, нажмите «Перезапустить» на странице «Сервер»: интерфейс получит правило, разрешающее порт проверки.</p>
+      {{if .Runs}}
+      <ul class="runs">
+        {{range .Runs}}<li class="state-{{.Level}}"><span class="dot"></span><span class="mono run-at">{{date .At}} {{clock .At}}</span><span>{{.Text}}</span></li>{{end}}
+      </ul>
+      {{else}}<p class="muted small">Проверок ещё не было.</p>{{end}}
+    </section>
+    {{end}}{{end}}
+
     <details class="card fold">
       <summary>{{icon "settings"}}<span>Расширенные настройки</span>{{icon "chevron"}}</summary>
       <form method="post" action="{{base}}clients/{{$c.ID}}/port-rotation" class="fold-body rotation">
         <label class="check">
           <input type="checkbox" name="fork" {{if $c.PortRotation}}checked{{end}}>
-          <span>Клиент использует AmneziaWG lxst (форк): добавить в конфиг смену локального порта</span>
+          <span>Клиент использует AmneziaWG lxst (форк): смена локального порта и I-пакеты, которые клиент сам собирает заново перед каждым хендшейком</span>
         </label>
         <label class="rot-interval">Интервал смены порта, секунд
           <input name="interval" class="mono" value="{{if $c.PortRotation}}{{$c.PortRotation}}{{else}}{{.DefaultRotation}}{{end}}" placeholder="{{.DefaultRotation}}" inputmode="numeric">
           <small>Число или диапазон, от 10 секунд. Каждые N секунд клиент переходит на новый порт и шлёт новый хендшейк с I-пакетами.</small>
         </label>
-        <p class="muted small">Официальные приложения AmneziaVPN и AmneziaWG не импортируют конфиг со строкой <code>PortRotation</code>. Включайте только для устройств с форком.</p>
+        <p class="muted small">Вместо фиксированных байт в конфиг попадает <code>I1 = &lt;quic sni=…&gt;</code>: каждый хендшейк выглядит как новое подключение HTTP/3, а конфиг помещается в QR-код. Официальные приложения AmneziaVPN и AmneziaWG такой конфиг (и строку <code>PortRotation</code>) не импортируют — включайте только для устройств с форком.</p>
         <div><button class="btn">Сохранить</button></div>
       </form>
     </details>
