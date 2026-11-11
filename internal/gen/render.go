@@ -43,7 +43,10 @@ type Client struct {
 	// PortRotation ("120-300" seconds) is understood only by clients on the
 	// lxstVxnteezy fork; official apps reject the whole config with it.
 	PortRotation string
-	Obf          Obfuscation
+	// DirectDomains (fork only) go past the tunnel: the fork answers
+	// their DNS directly and connects to them outside the tunnel.
+	DirectDomains string
+	Obf           Obfuscation
 }
 
 func (o Obfuscation) interfaceLines(w *strings.Builder, ipackets []string, disableCookies bool) {
@@ -132,6 +135,9 @@ func ClientConfig(c Client) string {
 	c.Obf.interfaceLines(&w, c.IPackets, c.DisableCookies)
 	if c.PortRotation != "" {
 		fmt.Fprintf(&w, "PortRotation = %s\n", c.PortRotation)
+	}
+	if c.DirectDomains != "" {
+		fmt.Fprintf(&w, "DirectDomains = %s\n", c.DirectDomains)
 	}
 	w.WriteString("\n[Peer]\n")
 	fmt.Fprintf(&w, "PublicKey = %s\n", c.ServerPublicKey)

@@ -101,6 +101,8 @@ CREATE TABLE IF NOT EXISTS clients (
 		result      TEXT NOT NULL
 	);
 	CREATE INDEX probe_runs_client ON probe_runs(client_id, started_at);`,
+	// 6: split tunneling by domain for clients on the fork
+	`ALTER TABLE clients ADD COLUMN direct_domains TEXT NOT NULL DEFAULT '';`,
 }
 
 func migrate(db *sql.DB) error {
@@ -338,19 +340,21 @@ type Client struct {
 	// that run the lxstVxnteezy fork; "" for official apps, which reject
 	// the key.
 	PortRotation string
+	// DirectDomains bypass the tunnel on fork clients ("preset:ru, ...").
+	DirectDomains string
 	// SubToken is the secret of the client's subscription link; "" = no link.
 	SubToken string
 }
 
 const clientCols = `id, name, private_key, public_key, psk, address, ipackets, enabled, created_at,
-	rx_total, tx_total, last_handshake, endpoint, port_rotation, sub_token`
+	rx_total, tx_total, last_handshake, endpoint, port_rotation, sub_token, direct_domains`
 
 func scanClient(row interface{ Scan(...any) error }) (Client, error) {
 	var c Client
 	var addr, ipk string
 	var created, hs int64
 	err := row.Scan(&c.ID, &c.Name, &c.Keys.Private, &c.Keys.Public, &c.PSK, &addr, &ipk, &c.Enabled,
-		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation, &c.SubToken)
+		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation, &c.SubToken, &c.DirectDomains)
 	if err != nil {
 		return c, err
 	}
@@ -476,6 +480,10 @@ func (s *Store) SubPath(ctx context.Context) (string, error) {
 		err = s.setSetting(ctx, "sub_path", p)
 	}
 	return p, err
+}
+
+func (s *Store) SetClientDirectDomains(ctx context.Context, id int64, domains string) error {
+	return s.exec1(ctx, `UPDATE clients SET direct_domains = ? WHERE id = ?`, domains, id)
 }
 
 func (s *Store) SetClientPortRotation(ctx context.Context, id int64, rang string) error {

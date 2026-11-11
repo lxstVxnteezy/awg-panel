@@ -444,6 +444,45 @@ func NormalizePortRotation(v string) (string, error) {
 	return fmt.Sprintf("%d-%d", lo, hi), nil
 }
 
+// PresetRU is the fork's list of Russian zones and services.
+const PresetRU = "preset:ru"
+
+// NormalizeDirectDomains checks a domain list for the fork's split
+// tunneling: "preset:ru" and domain names, comma separated.
+func NormalizeDirectDomains(v string) (string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\r' || r == '\t' }) {
+		d = strings.TrimPrefix(strings.Trim(strings.ToLower(d), "."), "*.")
+		if d == "" || seen[d] {
+			continue
+		}
+		if d != PresetRU {
+			if strings.ContainsAny(d, "=<>\"'`$;") || utf8.RuneCountInString(d) > 253 || !strings.Contains(d, ".") && utf8.RuneCountInString(d) < 2 {
+				return "", fmt.Errorf("«%s» не похоже на домен", d)
+			}
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	if len(out) > 200 {
+		return "", errors.New("не больше 200 доменов")
+	}
+	return strings.Join(out, ", "), nil
+}
+
+// SetClientDirectDomains sets the sites that bypass the tunnel on a fork
+// client. The server config does not change.
+func (p *Panel) SetClientDirectDomains(ctx context.Context, id int64, domains string) error {
+	domains, err := NormalizeDirectDomains(domains)
+	if err != nil {
+		return err
+	}
+	return p.change(ctx, applyNone, func(s *store.Store) error {
+		return s.SetClientDirectDomains(ctx, id, domains)
+	})
+}
+
 // SetClientPortRotation turns local port rotation on ("120-300") or off
 // ("") in a client's config. Only clients on the lxstVxnteezy fork
 // understand it; the server config does not change.
@@ -476,8 +515,17 @@ func (p *Panel) ClientConfig(ctx context.Context, id int64) (store.Client, strin
 	return c, gen.ClientConfig(gen.Client{
 		PrivateKey: c.Keys.Private, PSK: c.PSK, Address: c.Address, DNS: sv.DNS, MTU: sv.MTU,
 		IPackets: ipk, ServerPublicKey: sv.Keys.Public, Endpoint: gen.HostPort(sv.Endpoint, sv.ListenPort),
-		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, Obf: sv.Obf,
+		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, DirectDomains: forkOnly(c, c.DirectDomains), Obf: sv.Obf,
 	}), nil
+}
+
+// forkOnly keeps a fork-only setting out of configs for official apps,
+// which reject unknown keys. A client is on the fork when it rotates ports.
+func forkOnly(c store.Client, v string) string {
+	if c.PortRotation == "" {
+		return ""
+	}
+	return v
 }
 
 // renderServer renders the server config with the enabled clients.
