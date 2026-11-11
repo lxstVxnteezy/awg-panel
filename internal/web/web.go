@@ -640,6 +640,8 @@ type clientPageData struct {
 	SubLink         string // full URL, "" if the client has none
 	Diag            panel.ClientDiag
 	Probe           panel.ProbeView
+	DirectRU        bool   // DirectDomains has the Russian preset
+	DirectExtra     string // the rest of DirectDomains
 }
 
 // maxQRBytes is what a QR code can carry at the lowest error correction.
@@ -666,6 +668,17 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Diag = s.p.DiagnoseClient(r.Context(), c)
 	d.Probe = s.p.ClientProbe(r.Context(), c.ID)
+	var extra []string
+	for _, x := range strings.Split(c.DirectDomains, ",") {
+		x = strings.TrimSpace(x)
+		switch {
+		case x == panel.PresetRU:
+			d.DirectRU = true
+		case x != "":
+			extra = append(extra, x)
+		}
+	}
+	d.DirectExtra = strings.Join(extra, ", ")
 	if !d.QR {
 		d.QRError = fmt.Sprintf("Конфиг (%s) больше, чем помещается в QR-код (около %s): его увеличивают I-пакеты маскировки. Используйте файл или ссылку.",
 			humanBytes(int64(len(conf))), humanBytes(maxQRBytes))
@@ -761,6 +774,15 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 		msg = "Режим форка выключен: конфиг подходит для любых приложений."
 		if rang != "" {
 			msg = "Режим форка включён: смена порта и I-пакеты, которые клиент собирает сам. Этот конфиг импортируется только в AmneziaWG lxst (форк)."
+		}
+		if err == nil && rang != "" {
+			direct := strings.TrimSpace(r.PostFormValue("direct_extra"))
+			if r.PostFormValue("direct_ru") == "on" {
+				direct = panel.PresetRU + ", " + direct
+			}
+			if err = s.p.SetClientDirectDomains(ctx, id, direct); err == nil && direct != "" {
+				msg += " Сайты из списка «напрямую» пойдут мимо туннеля."
+			}
 		}
 	default:
 		http.NotFound(w, r)

@@ -275,7 +275,8 @@ details.small-fold > summary { display: inline-flex; gap: 6px; padding: 6px 0; f
 details.small-fold > summary span { flex: none; }
 details.small-fold > summary .i { width: 16px; height: 16px; }
 details.small-fold > summary:hover { background: none; color: var(--text); }
-.rotation:has(input[name="fork"]:not(:checked)) .rot-interval { display: none; }
+.rotation:has(input[name="fork"]:not(:checked)) .rot-interval,
+.rotation:has(input[name="fork"]:not(:checked)) .fork-only { display: none; }
 
 /* connect options */
 .option {

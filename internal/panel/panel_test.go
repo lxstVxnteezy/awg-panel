@@ -381,3 +381,39 @@ func TestBootstrap(t *testing.T) {
 		t.Fatalf("restored machine: %v up=%v", err, core.up)
 	}
 }
+
+func TestDirectDomains(t *testing.T) {
+	for in, want := range map[string]string{
+		"preset:ru, Example.ORG.":  "preset:ru, example.org",
+		" *.vk.com\nya.ru, ya.ru ": "vk.com, ya.ru",
+		"":                         "",
+		"кинопоиск.рф":             "кинопоиск.рф",
+	} {
+		if got, err := NormalizeDirectDomains(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"a=b.ru", "x<y>.ru", "q"} {
+		if _, err := NormalizeDirectDomains(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+
+	ctx := context.Background()
+	p, _ := newPanel(t)
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := p.AddClient(ctx, "phone")
+	if err := p.SetClientDirectDomains(ctx, id, "preset:ru"); err != nil {
+		t.Fatal(err)
+	}
+	// official apps reject the key: only fork clients get it
+	if _, conf, _ := p.ClientConfig(ctx, id); strings.Contains(conf, "DirectDomains") {
+		t.Fatal("DirectDomains in a config for official apps")
+	}
+	p.SetClientPortRotation(ctx, id, "120-300")
+	if _, conf, _ := p.ClientConfig(ctx, id); !strings.Contains(conf, "\nDirectDomains = preset:ru\n") {
+		t.Fatalf("fork client lacks DirectDomains:\n%s", conf)
+	}
+}

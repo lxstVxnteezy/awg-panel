@@ -112,6 +112,14 @@
           <input name="interval" class="mono" value="{{if $c.PortRotation}}{{$c.PortRotation}}{{else}}{{.DefaultRotation}}{{end}}" placeholder="{{.DefaultRotation}}" inputmode="numeric">
           <small>Число или диапазон, от 10 секунд. Каждые N секунд клиент переходит на новый порт и шлёт новый хендшейк с I-пакетами.</small>
         </label>
+        <label class="check fork-only">
+          <input type="checkbox" name="direct_ru" {{if .DirectRU}}checked{{end}}>
+          <span>Российские сайты напрямую, мимо туннеля: .ru, .рф, .su, ВКонтакте, Яндекс и другие российские сервисы. Банки и Госуслуги не видят зарубежный IP, а российский трафик не тратит канал сервера.</span>
+        </label>
+        <label class="fork-only">Ещё сайты напрямую
+          <input name="direct_extra" class="mono" value="{{.DirectExtra}}" placeholder="example.org, kinopoisk.ru">
+          <small>Домены через запятую, поддомены включаются сами. Работает по DNS: приложение с собственным DNS-over-HTTPS пойдёт к этим сайтам через туннель.</small>
+        </label>
         <p class="muted small">Вместо фиксированных байт в конфиг попадает <code>I1 = &lt;quic sni=…&gt;</code>: каждый хендшейк выглядит как новое подключение HTTP/3, а конфиг помещается в QR-код. Официальные приложения AmneziaVPN и AmneziaWG такой конфиг (и строку <code>PortRotation</code>) не импортируют — включайте только для устройств с форком.</p>
         <div><button class="btn">Сохранить</button></div>
       </form>

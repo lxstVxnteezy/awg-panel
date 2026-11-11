@@ -325,9 +325,19 @@ func TestReissueAndForkClient(t *testing.T) {
 	if !strings.Contains(b, "от 10 секунд") {
 		t.Fatalf("too short interval: %s", firstMsg(b))
 	}
+	b = body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {"120-300"}, "direct_ru": {"on"}, "direct_extra": {"Example.org"}}))
+	if !strings.Contains(b, "мимо туннеля") {
+		t.Fatalf("direct sites: %s", firstMsg(b))
+	}
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "DirectDomains = preset:ru, example.org") {
+		t.Fatal("direct sites not in the config")
+	}
+	if _, page := e.get(t, "clients/1"); !strings.Contains(page, `name="direct_ru" checked`) || !strings.Contains(page, `value="example.org"`) {
+		t.Fatal("client page does not show the direct sites")
+	}
 	body(e.post(t, "clients/1/port-rotation", url.Values{}))
-	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "PortRotation") {
-		t.Fatal("rotation not turned off")
+	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "PortRotation") || strings.Contains(conf, "DirectDomains") {
+		t.Fatal("fork settings not turned off")
 	}
 }
 
