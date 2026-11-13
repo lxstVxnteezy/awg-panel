@@ -181,13 +181,47 @@ func TestMigrateFirstReleaseDatabase(t *testing.T) {
 	if v != len(migrations) {
 		t.Fatalf("user_version %d, want %d", v, len(migrations))
 	}
+	if err := s.RecordAudit(ctx, AuditEvent{Actor: "admin", Action: "client.delete", ClientID: clients[0].ID, Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteClient(ctx, clients[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	s.Close()
 
 	// opening again is a no-op
 	if s2, err := Open(path); err != nil {
 		t.Fatalf("reopen: %v", err)
 	} else {
-		s2.Close()
+		defer s2.Close()
+		events, err := s2.AuditEvents(ctx, 0, 10)
+		if err != nil || len(events) != 1 || events[0].ClientID != clients[0].ID || events[0].At.IsZero() {
+			t.Fatalf("audit after client deletion and reopen: %+v, %v", events, err)
+		}
+	}
+}
+
+func TestAuditPagination(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	at := time.Unix(1700000000, 0)
+	record := func(action string, success bool) {
+		t.Helper()
+		if err := s.RecordAudit(ctx, AuditEvent{At: at, Actor: "operator", Action: action, Success: success}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("login", true)
+	record("setup", false)
+	record("setup", true)
+	page, err := s.AuditEvents(ctx, 0, 2)
+	if err != nil || len(page) != 2 || !page[0].Success || page[1].Success || page[0].ID <= page[1].ID {
+		t.Fatalf("first page: %+v, %v", page, err)
+	}
+	record("logout", true)
+	next, err := s.AuditEvents(ctx, page[1].ID, 2)
+	if err != nil || len(next) != 1 || next[0].Actor != "operator" || next[0].Action != "login" || !next[0].At.Equal(at) {
+		t.Fatalf("second page after concurrent append: %+v, %v", next, err)
 	}
 }
 

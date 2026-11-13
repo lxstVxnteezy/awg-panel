@@ -103,6 +103,15 @@ CREATE TABLE IF NOT EXISTS clients (
 	CREATE INDEX probe_runs_client ON probe_runs(client_id, started_at);`,
 	// 6: split tunneling by domain for clients on the fork
 	`ALTER TABLE clients ADD COLUMN direct_domains TEXT NOT NULL DEFAULT '';`,
+	// 7: administrator activity survives removal of the affected client
+	`CREATE TABLE audit_events (
+		id        INTEGER PRIMARY KEY,
+		at        INTEGER NOT NULL,
+		actor     TEXT NOT NULL,
+		action    TEXT NOT NULL,
+		client_id INTEGER NOT NULL,
+		success   INTEGER NOT NULL CHECK (success IN (0, 1))
+	);`,
 }
 
 func migrate(db *sql.DB) error {
