@@ -68,6 +68,9 @@ func newEnv(t *testing.T) *env {
 		Resolve: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("203.0.113.5")}, nil
 		},
+		ResolveRU: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.5")}, nil
+		},
 		LocalAddrs: []netip.Addr{netip.MustParseAddr("203.0.113.5")}}
 	ui, err := New(p, basePath, false)
 	if err != nil {

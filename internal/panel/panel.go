@@ -49,8 +49,10 @@ type Panel struct {
 	// tunnel address; 0 = off.
 	ProbePort int
 	// Resolve and LocalAddrs check the server's address; nil = the
-	// system resolver and the interfaces' addresses.
+	// system resolver and the interfaces' addresses. ResolveRU asks a
+	// Russian resolver what clients in Russia get; nil = 77.88.8.8.
 	Resolve    Resolver
+	ResolveRU  Resolver
 	LocalAddrs []netip.Addr
 	mu         sync.Mutex // serializes config changes
 }
@@ -184,10 +186,9 @@ func (in *SetupInput) validate() ([]Warning, error) {
 	}
 	if in.Level.HasIPackets() {
 		if strings.TrimSpace(in.SNI) == "" {
-			sni, mismatch := gen.DefaultSNI(in.Endpoint)
-			in.SNI = sni
-			if mismatch {
-				warns = append(warns, Warning(fmt.Sprintf("Адрес сервера — не домен, поэтому маскировка QUIC использует %s, который не указывает на этот сервер. DPI может сравнить SNI с IP назначения: направьте свой домен на сервер и укажите его как адрес сервера или SNI.", sni)))
+			if in.SNI = gen.DefaultSNI(in.Endpoint); in.SNI == "" {
+				warns = append(warns, "Адрес сервера — IP, поэтому I-пакеты маскировки идут без SNI, как браузер, который подключается к IP-адресу. "+
+					"Лучше свой домен с A-записью на этот сервер: укажите его как адрес сервера или SNI.")
 			}
 		} else if in.SNI, err = gen.NormalizeSNI(in.SNI); err != nil {
 			return nil, fmt.Errorf("SNI: %w", err)
@@ -512,9 +513,10 @@ func (p *Panel) ClientConfig(ctx context.Context, id int64) (store.Client, strin
 		return c, "", err
 	}
 	ipk := c.IPackets
-	if c.PortRotation != "" && sv.Obf.Level.HasIPackets() && sv.SNI != "" {
+	if c.PortRotation != "" && sv.Obf.Level.HasIPackets() {
 		// the fork builds a new QUIC Initial before every handshake instead
-		// of resending the same bytes (and the config fits a QR code)
+		// of resending the same bytes (and the config fits a QR code);
+		// without an SNI it is "<quic>", a ClientHello without server_name
 		ipk = []string{gen.QUICTag(sv.SNI)}
 	}
 	return c, gen.ClientConfig(gen.Client{

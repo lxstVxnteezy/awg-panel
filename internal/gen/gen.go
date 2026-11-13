@@ -163,7 +163,7 @@ func NewObfuscation(level Level) (Obfuscation, error) {
 }
 
 // IPackets returns a client's own I1..In: QUIC Initial datagrams with a
-// ClientHello for sni. Nil for levels without I-packets.
+// ClientHello for sni (none when empty). Nil for levels without I-packets.
 func IPackets(level Level, sni string) ([]string, error) {
 	if !level.HasIPackets() {
 		return nil, nil
@@ -180,21 +180,25 @@ func IPackets(level Level, sni string) ([]string, error) {
 }
 
 // QUICTag is the I-packet of clients on the lxstVxnteezy fork: the client
-// builds a fresh QUIC Initial flight for sni before every handshake.
-// Official clients reject it.
-func QUICTag(sni string) string { return "<quic sni=" + sni + ">" }
-
-var defaultSNIs = []string{"www.google.com", "yandex.ru", "vk.com"}
+// builds a fresh QUIC Initial flight for sni before every handshake, with
+// no SNI when sni is empty. Official clients reject it.
+func QUICTag(sni string) string {
+	if sni == "" {
+		return "<quic>"
+	}
+	return "<quic sni=" + sni + ">"
+}
 
 // DefaultSNI picks the SNI for an endpoint: the endpoint itself when it is
-// a domain (it then resolves to the server), else a popular site. The
-// second result reports the fallback, which a DPI comparing SNI with the
-// destination IP can flag.
-func DefaultSNI(endpoint string) (sni string, mismatched bool) {
+// a domain (it then resolves to the server), else none. A ClientHello
+// without SNI is what a browser sends to an IP address; a popular site
+// that does not resolve to the server is what a DPI comparing SNI with the
+// destination IP flags.
+func DefaultSNI(endpoint string) string {
 	if host, err := NormalizeSNI(endpoint); err == nil {
-		return host, false
+		return host
 	}
-	return defaultSNIs[randInt(0, len(defaultSNIs)-1)], true
+	return ""
 }
 
 // NormalizeSNI accepts a bare domain or a URL ("http://yandex.ru/") and

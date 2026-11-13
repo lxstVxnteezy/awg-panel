@@ -3,7 +3,8 @@ package gen
 // Builds a genuine QUIC v1 client Initial packet (RFC 9000/9001) carrying a
 // TLS 1.3 ClientHello. It is used as an AmneziaWG I-packet: a DPI box that
 // decrypts QUIC Initials (as SNI filters do) sees an ordinary HTTP/3
-// connection attempt to the chosen domain instead of random bytes.
+// connection attempt to the chosen domain instead of random bytes. Without a
+// domain the ClientHello has no server_name, as a browser sends to an IP.
 
 import (
 	"crypto/aes"
@@ -232,7 +233,6 @@ func clientHello(sni string, scid []byte) ([]byte, error) {
 	}()
 
 	middle := [][]byte{
-		sniExt,
 		extension(0x000a, appendU16Prefixed(nil, u16(greaseGroup, 0x11ec, 0x001d, 0x0017, 0x0018))),
 		extension(0x000d, appendU16Prefixed(nil, u16(0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601))),
 		extension(0x0010, appendU16Prefixed(nil, []byte{2, 'h', '3'})),
@@ -243,6 +243,12 @@ func clientHello(sni string, scid []byte) ([]byte, error) {
 		extension(0x44cd, appendU16Prefixed(nil, []byte{2, 'h', '3'})), // application_settings
 		tpExt,
 	}
+	// No SNI: what a browser sends to an IP address (TLS does not allow an
+	// IP in server_name). Better than a popular domain that does not
+	// resolve to the server.
+	if sni != "" {
+		middle = append(middle, sniExt)
+	}
 	// Chrome shuffles its extensions. Keep SNI ahead of the large key
 	// share, so it lands in the first Initial packet where SNI-based DPI
 	// looks for it.
@@ -250,10 +256,12 @@ func clientHello(sni string, scid []byte) ([]byte, error) {
 		j := randInt(0, i)
 		middle[i], middle[j] = middle[j], middle[i]
 	}
-	si := slices.IndexFunc(middle, func(e []byte) bool { return &e[0] == &sniExt[0] })
-	ki := slices.IndexFunc(middle, func(e []byte) bool { return &e[0] == &keyShareExt[0] })
-	if si > ki {
-		middle[si], middle[ki] = middle[ki], middle[si]
+	if sni != "" {
+		si := slices.IndexFunc(middle, func(e []byte) bool { return &e[0] == &sniExt[0] })
+		ki := slices.IndexFunc(middle, func(e []byte) bool { return &e[0] == &keyShareExt[0] })
+		if si > ki {
+			middle[si], middle[ki] = middle[ki], middle[si]
+		}
 	}
 
 	exts := extension(greaseExtFirst, nil)

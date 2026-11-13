@@ -313,6 +313,34 @@ func TestClientPortRotation(t *testing.T) {
 	}
 }
 
+// An IP endpoint without SNI: the I-packets carry no SNI at all (never a
+// borrowed popular domain), and fork clients get "<quic>".
+func TestIPEndpointWithoutSNI(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newPanel(t)
+	in := setupInput()
+	in.Endpoint = "203.0.113.5"
+	warns, err := p.Setup(ctx, in)
+	if err != nil || len(warns) != 1 || !strings.Contains(string(warns[0]), "без SNI") {
+		t.Fatalf("setup: %v %v", warns, err)
+	}
+	sv, _ := p.Store.Server(ctx)
+	if sv.SNI != "" {
+		t.Fatalf("SNI %q for an IP endpoint", sv.SNI)
+	}
+	id, _ := p.AddClient(ctx, "phone")
+	c, _ := p.Store.Client(ctx, id)
+	if len(c.IPackets) == 0 || !strings.HasPrefix(c.IPackets[0], "<b 0x") {
+		t.Fatalf("I-packets %q", c.IPackets)
+	}
+	if err := p.SetClientPortRotation(ctx, id, "120-300"); err != nil {
+		t.Fatal(err)
+	}
+	if _, conf, _ := p.ClientConfig(ctx, id); !strings.Contains(conf, "\nI1 = <quic>\n") || strings.Contains(conf, "<b 0x") {
+		t.Fatalf("fork client I-packets:\n%s", conf)
+	}
+}
+
 func TestProbeView(t *testing.T) {
 	ctx := context.Background()
 	p, _ := newPanel(t)

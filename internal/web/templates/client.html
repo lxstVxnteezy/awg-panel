@@ -120,7 +120,7 @@
           <input name="direct_extra" class="mono" value="{{.DirectExtra}}" placeholder="example.org, kinopoisk.ru">
           <small>Домены через запятую, поддомены включаются сами. Работает по DNS: приложение с собственным DNS-over-HTTPS пойдёт к этим сайтам через туннель.</small>
         </label>
-        <p class="muted small">Вместо фиксированных байт в конфиг попадает <code>I1 = &lt;quic sni=…&gt;</code>: каждый хендшейк выглядит как новое подключение HTTP/3, а конфиг помещается в QR-код. Официальные приложения AmneziaVPN и AmneziaWG такой конфиг (и строку <code>PortRotation</code>) не импортируют — включайте только для устройств с форком.</p>
+        <p class="muted small">Вместо фиксированных байт в конфиг попадает <code>I1 = &lt;quic sni=…&gt;</code> (или <code>&lt;quic&gt;</code> без SNI, если у сервера нет домена): каждый хендшейк выглядит как новое подключение HTTP/3, а конфиг помещается в QR-код. Официальные приложения AmneziaVPN и AmneziaWG такой конфиг (и строку <code>PortRotation</code>) не импортируют — включайте только для устройств с форком.</p>
         <div><button class="btn">Сохранить</button></div>
       </form>
     </details>

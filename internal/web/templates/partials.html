@@ -22,7 +22,7 @@
   </label>
   <label>SNI маскировки (QUIC)
     <input name="sni" value="{{.Form.SNI}}" placeholder="по умолчанию — адрес сервера">
-    <small>Домен в I-пакетах. Должен резолвиться в IP сервера.</small>
+    <small>Домен в I-пакетах: только свой, с A-записью на IP этого сервера. Чужой домен (google, yandex) на IP VPS выдаёт туннель. Если адрес сервера — IP и поле пустое, I-пакеты идут без SNI, как браузер к IP-адресу.</small>
   </label>
   <label>Подсеть туннеля
     <input name="subnet" value="{{.Form.Subnet}}" {{if .SetUp}}readonly{{end}} required>
