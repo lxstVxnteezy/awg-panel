@@ -149,7 +149,8 @@
       <div class="option">
         <span class="option-icon">{{icon "link"}}</span>
         {{if .SubLink}}
-        <span class="option-text"><b>Ссылка для клиента</b><small class="mono link-text">{{.SubLink}}</small></span>
+        <span class="option-text"><b>Ссылка для клиента</b><small class="mono link-text">{{.SubLink}}</small>
+          {{if .SubLinkLocal}}<small class="warn-text">Ссылка ведёт на 127.0.0.1 (панель открыта через SSH-туннель): с телефона она не откроется. Ссылки работают снаружи, если сервер установлен с <code>--domain</code> — тогда они идут через сайт на 443.</small>{{end}}</span>
         <span class="option-end">
           <textarea class="sublink" readonly hidden>{{.SubLink}}</textarea>
           <button type="button" class="btn ghost small" data-copy=".sublink" data-copied="Скопировано">Копировать</button>

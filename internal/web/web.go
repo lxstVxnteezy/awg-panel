@@ -53,6 +53,10 @@ type Server struct {
 	sub     string // secret path of subscription links, not the admin path
 	limiter *loginLimiter
 	now     func() time.Time
+	// PublicURL is where clients reach the subscription links, e.g.
+	// https://vpn.example.com (Caddy on 443, install.sh --domain). Empty:
+	// the host the admin reached the panel by.
+	PublicURL string
 }
 
 // New builds the UI. basePath is the secret path the panel lives under.
@@ -638,6 +642,7 @@ type clientPageData struct {
 	QRError         string
 	DefaultRotation string
 	SubLink         string // full URL, "" if the client has none
+	SubLinkLocal    bool   // SubLink points at loopback (SSH tunnel): useless on a phone
 	Diag            panel.ClientDiag
 	Probe           panel.ProbeView
 	DirectRU        bool   // DirectDomains has the Russian preset
@@ -665,6 +670,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 	d := clientPageData{Client: c, Config: conf, QR: len(conf) <= maxQRBytes, DefaultRotation: panel.DefaultPortRotation}
 	if c.SubToken != "" {
 		d.SubLink = s.subURL(r, c.SubToken)
+		d.SubLinkLocal = loopbackURL(d.SubLink)
 	}
 	d.Diag = s.p.DiagnoseClient(r.Context(), c)
 	d.Probe = s.p.ClientProbe(r.Context(), c.ID)
@@ -918,14 +924,32 @@ func ago(now, t time.Time) string {
 
 // ---- subscription links ----
 
-// subURL is the link handed to the client. It uses the host the admin
-// reached the panel by.
+// subURL is the link handed to the client: under PublicURL when set, else
+// on the host the admin reached the panel by.
 func (s *Server) subURL(r *http.Request, token string) string {
+	if s.PublicURL != "" {
+		return strings.TrimRight(s.PublicURL, "/") + s.sub + "c/" + token
+	}
 	scheme := "http"
 	if s.secure {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host + s.sub + "c/" + token
+}
+
+// loopbackURL reports whether u points at this machine only, as a panel
+// reached through an SSH tunnel does.
+func loopbackURL(u string) bool {
+	p, err := url.Parse(u)
+	if err != nil {
+		return false
+	}
+	h := p.Hostname()
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 type subPageData struct {

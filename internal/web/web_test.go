@@ -49,6 +49,7 @@ type env struct {
 	core *fakeCore
 	st   *store.Store
 	p    *panel.Panel
+	ui   *Server
 }
 
 func newEnv(t *testing.T) *env {
@@ -79,7 +80,7 @@ func newEnv(t *testing.T) *env {
 	srv := httptest.NewServer(ui.Handler())
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)
-	return &env{srv: srv, core: core, st: st, p: p, c: &http.Client{Jar: jar}}
+	return &env{srv: srv, core: core, st: st, p: p, ui: ui, c: &http.Client{Jar: jar}}
 }
 
 // post submits a form the way a browser on the panel page does.
@@ -531,6 +532,28 @@ func TestSubscriptionLink(t *testing.T) {
 	body(e.post(t, "clients/1/sub-off", nil))
 	if code, _ := get(newLink); code != 404 {
 		t.Fatal("link works after sub-off")
+	}
+}
+
+// Behind Caddy (install.sh --domain) the links point at the public site,
+// not at the SSH tunnel the admin uses; without it a loopback link says
+// it will not open on a phone.
+func TestSubscriptionLinkPublicURL(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+	b := body(e.post(t, "clients/1/sub-new", nil))
+	if link := extractLink(t, b); !strings.HasPrefix(link, "http://127.0.0.1:") || !strings.Contains(b, "с телефона она не откроется") {
+		t.Fatalf("loopback link %s without the hint", link)
+	}
+
+	e.ui.PublicURL = "https://vpn.example.com/"
+	_, b = e.get(t, "clients/1")
+	sub, _ := e.st.SubPath(context.Background())
+	if link := extractLink(t, b); !strings.HasPrefix(link, "https://vpn.example.com"+sub+"c/") || strings.Contains(b, "с телефона она не откроется") {
+		t.Fatalf("public link %s", link)
 	}
 }
 
