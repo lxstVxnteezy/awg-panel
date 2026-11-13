@@ -32,7 +32,7 @@ func TestSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := s.NewSession(ctx, a.ID, time.Hour)
+	tok, err := s.NewSession(ctx, a, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,19 +42,21 @@ func TestSessions(t *testing.T) {
 	if _, err := s.SessionAdmin(ctx, tok+"x"); !errors.Is(err, ErrNotFound) {
 		t.Fatal("wrong token accepted")
 	}
-	expired, _ := s.NewSession(ctx, a.ID, -time.Minute)
+	expired, _ := s.NewSession(ctx, a, -time.Minute)
 	if _, err := s.SessionAdmin(ctx, expired); !errors.Is(err, ErrNotFound) {
 		t.Fatal("expired session accepted")
 	}
-	if err := s.DeleteAdminSessions(ctx, a.ID); err != nil {
+	if err := s.UpsertAdmin(ctx, "admin", "h2"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SessionAdmin(ctx, tok); !errors.Is(err, ErrNotFound) {
 		t.Fatal("session survived logout everywhere")
 	}
-	// password change keeps a single admin row
-	if err := s.UpsertAdmin(ctx, "admin", "h2"); err != nil {
-		t.Fatal(err)
+	if _, err := s.NewSession(ctx, a, time.Hour); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("login with superseded password hash: %v", err)
+	}
+	if err := s.ChangePassword(ctx, a, "stale-password-change"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("changed password after a concurrent reset: %v", err)
 	}
 	if n, _ := s.AdminCount(ctx); n != 1 {
 		t.Fatalf("%d admins", n)

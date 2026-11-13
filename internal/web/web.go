@@ -45,14 +45,15 @@ const (
 )
 
 type Server struct {
-	p       *panel.Panel
-	base    string // always starts and ends with "/"
-	secure  bool   // served over TLS: Secure cookies
-	pages   map[string]*template.Template
-	subPage *template.Template
-	sub     string // secret path of subscription links, not the admin path
-	limiter *loginLimiter
-	now     func() time.Time
+	p              *panel.Panel
+	base           string // always starts and ends with "/"
+	secure         bool   // served over TLS: Secure cookies
+	pages          map[string]*template.Template
+	subPage        *template.Template
+	sub            string // secret path of subscription links, not the admin path
+	limiter        *loginLimiter
+	passwordChecks chan struct{}
+	now            func() time.Time
 	// PublicURL is where clients reach the subscription links, e.g.
 	// https://vpn.example.com (Caddy on 443, install.sh --domain). Empty:
 	// the host the admin reached the panel by.
@@ -66,7 +67,7 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 		base = "/"
 	}
 	s := &Server{p: p, base: base, secure: secure, pages: map[string]*template.Template{},
-		limiter: newLoginLimiter(), now: time.Now}
+		limiter: newLoginLimiter(), passwordChecks: make(chan struct{}, 4), now: time.Now}
 	funcs := template.FuncMap{
 		"base":       func() string { return s.base },
 		"icon":       func(name string) template.HTML { return iconHTML(s.base+"static/", name) },
@@ -337,6 +338,24 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	select {
+	case s.passwordChecks <- struct{}{}:
+		defer func() { <-s.passwordChecks }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "Слишком много одновременных попыток входа.", http.StatusTooManyRequests)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			http.Error(w, "Слишком большая форма входа.", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "Некорректная форма входа.", http.StatusBadRequest)
+		}
+		return
+	}
 	ip := clientIP(r)
 	if wait := s.limiter.blocked(ip, s.now()); wait > 0 {
 		s.redirect(w, r, "login", flash{Err: fmt.Sprintf("Слишком много попыток. Подождите %s.", wait.Round(time.Second))})
@@ -356,7 +375,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.reset(ip)
-	token, err := s.p.Store.NewSession(r.Context(), a.ID, sessionTTL)
+	token, err := s.p.Store.NewSession(r.Context(), a, sessionTTL)
+	if errors.Is(err, store.ErrNotFound) {
+		s.redirect(w, r, "login", flash{Err: "Пароль изменился. Войдите заново."})
+		return
+	}
 	if err != nil {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
@@ -931,12 +954,15 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "account", flash{Err: err.Error()})
 		return
 	}
-	if err := s.p.Store.UpsertAdmin(ctx, a.Username, hash); err != nil {
+	err = s.p.Store.ChangePassword(ctx, a, hash)
+	if errors.Is(err, store.ErrNotFound) {
+		s.redirect(w, r, "login", flash{Err: "Пароль изменился. Войдите заново."})
+		return
+	}
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// log out every other session
-	s.p.Store.DeleteAdminSessions(ctx, a.ID)
 	s.redirect(w, r, "login", flash{OK: "Пароль изменён. Войдите заново."})
 }
 

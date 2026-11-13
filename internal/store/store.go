@@ -152,10 +152,19 @@ func (s *Store) Close() error { return s.db.Close() }
 // Backup writes a consistent copy of the database to path (which must
 // not exist), safe while the panel is running.
 func (s *Store) Backup(ctx context.Context, path string) error {
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600) // keys of the server and every client
+	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 // InTx runs fn on a Store bound to one transaction: everything fn does is
@@ -192,9 +201,25 @@ func (s *Store) AdminCount(ctx context.Context) (int, error) {
 
 // UpsertAdmin creates the admin or replaces its password hash.
 func (s *Store) UpsertAdmin(ctx context.Context, username, hash string) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO admins(username, password_hash) VALUES(?, ?)
-		ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash`, username, hash)
-	return err
+	return s.InTx(ctx, func(tx *Store) error {
+		var id int64
+		err := tx.q.QueryRowContext(ctx, `INSERT INTO admins(username, password_hash) VALUES(?, ?)
+			ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash RETURNING id`, username, hash).Scan(&id)
+		if err != nil {
+			return err
+		}
+		return tx.DeleteAdminSessions(ctx, id)
+	})
+}
+
+// ChangePassword replaces only the password the caller actually verified.
+func (s *Store) ChangePassword(ctx context.Context, admin Admin, hash string) error {
+	return s.InTx(ctx, func(tx *Store) error {
+		if err := tx.exec1(ctx, "UPDATE admins SET password_hash = ? WHERE id = ? AND password_hash = ?", hash, admin.ID, admin.PasswordHash); err != nil {
+			return err
+		}
+		return tx.DeleteAdminSessions(ctx, admin.ID)
+	})
 }
 
 func (s *Store) AdminByName(ctx context.Context, username string) (Admin, error) {
@@ -223,15 +248,20 @@ func hashToken(token string) string {
 }
 
 // NewSession returns a random session token; only its hash is stored.
-func (s *Store) NewSession(ctx context.Context, adminID int64, ttl time.Duration) (string, error) {
+func (s *Store) NewSession(ctx context.Context, admin Admin, ttl time.Duration) (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
 	token := hex.EncodeToString(b)
-	_, err := s.q.ExecContext(ctx, `INSERT INTO sessions(token_hash, admin_id, expires_at) VALUES(?, ?, ?)`,
-		hashToken(token), adminID, time.Now().Add(ttl).Unix())
-	return token, err
+	// A password reset can complete while bcrypt is verifying the previous hash.
+	err := s.exec1(ctx, `INSERT INTO sessions(token_hash, admin_id, expires_at)
+		SELECT ?, id, ? FROM admins WHERE id = ? AND password_hash = ?`,
+		hashToken(token), time.Now().Add(ttl).Unix(), admin.ID, admin.PasswordHash)
+	if err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 // SessionAdmin returns the admin of a valid session.
@@ -252,6 +282,12 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 // DeleteAdminSessions logs an admin out everywhere (after a password change).
 func (s *Store) DeleteAdminSessions(ctx context.Context, adminID int64) error {
 	_, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE admin_id = ? OR expires_at < ?`, adminID, time.Now().Unix())
+	return err
+}
+
+// ClearSessions prevents a database restore from reviving logged-out browsers.
+func (s *Store) ClearSessions(ctx context.Context) error {
+	_, err := s.q.ExecContext(ctx, `DELETE FROM sessions`)
 	return err
 }
 

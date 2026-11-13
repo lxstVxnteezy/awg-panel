@@ -486,7 +486,9 @@ func (p *Panel) SubConfig(ctx context.Context, token string) (store.Client, stri
 	if !c.Enabled {
 		return c, "", store.ErrNotFound
 	}
-	return p.ClientConfig(ctx, c.ID)
+	// Use the client snapshot authorized by this token. Re-reading by ID
+	// could disclose freshly rotated keys to a request using the old link.
+	return p.renderClientConfig(ctx, c)
 }
 
 // DefaultPortRotation is offered for clients on the fork.
@@ -572,11 +574,15 @@ func (p *Panel) SetClientPortRotation(ctx context.Context, id int64, rang string
 
 // ClientConfig renders a client's awg-quick config.
 func (p *Panel) ClientConfig(ctx context.Context, id int64) (store.Client, string, error) {
-	sv, err := p.Store.Server(ctx)
+	c, err := p.Store.Client(ctx, id)
 	if err != nil {
 		return store.Client{}, "", err
 	}
-	c, err := p.Store.Client(ctx, id)
+	return p.renderClientConfig(ctx, c)
+}
+
+func (p *Panel) renderClientConfig(ctx context.Context, c store.Client) (store.Client, string, error) {
+	sv, err := p.Store.Server(ctx)
 	if err != nil {
 		return c, "", err
 	}

@@ -291,14 +291,7 @@ func setPassword(cfg Config, user, pw string) error {
 		return err
 	}
 	defer st.Close()
-	ctx := context.Background()
-	if err := st.UpsertAdmin(ctx, user, hash); err != nil {
-		return err
-	}
-	if a, err := st.AdminByName(ctx, user); err == nil {
-		st.DeleteAdminSessions(ctx, a.ID)
-	}
-	return nil
+	return st.UpsertAdmin(context.Background(), user, hash)
 }
 
 // backup writes a consistent copy of the database (server and client keys,
@@ -387,6 +380,9 @@ func restore(args []string) error {
 	if err == nil {
 		// the counters of the new machine's interface start from zero
 		err = st.ResetCounterBaseline(ctx)
+	}
+	if err == nil {
+		err = st.ClearSessions(ctx)
 	}
 	_, svErr := st.Server(ctx)
 	st.Close()

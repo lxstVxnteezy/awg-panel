@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -79,10 +78,19 @@ func serve(t *testing.T, enabled bool) (*fakeStore, *Server, string) {
 // client with a small receive buffer, so a reader that stops reading
 // stops the acknowledgements quickly
 func client() *http.Client {
-	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
-		return c.Control(func(fd uintptr) { syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 16<<10) })
-	}}
-	return &http.Client{Transport: &http.Transport{DialContext: d.DialContext, DisableCompression: true}}
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		c, err := d.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.(*net.TCPConn).SetReadBuffer(16 << 10); err != nil {
+			c.Close()
+			return nil, err
+		}
+		return c, nil
+	}
+	return &http.Client{Transport: &http.Transport{DialContext: dial, DisableCompression: true}}
 }
 
 func TestComplete(t *testing.T) {

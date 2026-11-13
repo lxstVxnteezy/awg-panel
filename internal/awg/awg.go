@@ -153,7 +153,8 @@ awg syncconf %[1]s <(printf '%%s\n' "$conf")`, m.Interface)
 func (m *Manager) Dump(ctx context.Context) ([]store.PeerStat, error) {
 	out, err := m.Run.Run(ctx, "awg", "show", m.Interface, "dump")
 	if err != nil {
-		return nil, err
+		// ExecRunner includes the command output, which can contain keys.
+		return nil, errors.New("awg show dump failed")
 	}
 	return ParseDump(out)
 }
@@ -167,17 +168,17 @@ func ParseDump(out string) ([]store.PeerStat, error) {
 		return nil, errors.New("empty dump")
 	}
 	var stats []store.PeerStat
-	for _, line := range lines[1:] {
+	for i, line := range lines[1:] {
 		f := strings.Split(line, "\t")
 		if len(f) < 8 {
-			return nil, fmt.Errorf("unexpected dump line %q", line)
+			return nil, fmt.Errorf("invalid peer field count on dump line %d", i+2)
 		}
 		n := len(f)
 		hs, err1 := strconv.ParseInt(f[n-4], 10, 64)
 		rx, err2 := strconv.ParseInt(f[n-3], 10, 64)
 		tx, err3 := strconv.ParseInt(f[n-2], 10, 64)
 		if err := errors.Join(err1, err2, err3); err != nil {
-			return nil, fmt.Errorf("unexpected dump line %q: %w", line, err)
+			return nil, fmt.Errorf("invalid peer counters on dump line %d", i+2)
 		}
 		st := store.PeerStat{PublicKey: f[0], Rx: rx, Tx: tx}
 		if f[2] != "(none)" {

@@ -193,6 +193,15 @@ func TestCrossOriginPostRejected(t *testing.T) {
 	}
 }
 
+func TestOversizedLoginRejected(t *testing.T) {
+	e := newEnv(t)
+	res := e.post(t, "login", url.Values{"password": {strings.Repeat("x", 32<<10)}})
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized login: %d", res.StatusCode)
+	}
+}
+
 func TestSetupAndClientFlow(t *testing.T) {
 	e := newEnv(t)
 	e.login(t)

@@ -1,6 +1,6 @@
 module github.com/lxstVxnteezy/awg-panel
 
-go 1.26.0
+go 1.26.11
 
 require (
 	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20260828

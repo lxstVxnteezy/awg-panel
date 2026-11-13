@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/gen"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
@@ -41,6 +43,14 @@ func TestRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	old.UpsertAdmin(ctx, "admin", "$2a$10$hash")
+	admin, err := old.AdminByName(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := old.NewSession(ctx, admin, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	obf, _ := gen.NewObfuscation(gen.Level31)
 	sv := store.Server{Interface: "awg0", Endpoint: "vpn.example.com", ListenPort: 443, Subnet: "10.66.66.0/24",
 		MTU: 1280, SNI: "vpn.example.com", Keys: gen.NewKeyPair(), Obf: obf}
@@ -78,6 +88,9 @@ func TestRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	if _, err := st.SessionAdmin(ctx, token); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("restored browser session: %v", err)
+	}
 	got, err := st.Server(ctx)
 	if err != nil || got.Keys != sv.Keys || got.Endpoint != "vpn.example.com" {
 		t.Fatalf("server not restored: %v", err)

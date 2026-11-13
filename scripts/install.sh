@@ -161,11 +161,10 @@ install_go() {
 	file=$(echo "$meta" | jq -r --arg a "$ARCH" '.[0].files[] | select(.os=="linux" and .arch==$a and .kind=="archive") | .filename')
 	sum=$(echo "$meta" | jq -r --arg a "$ARCH" '.[0].files[] | select(.os=="linux" and .arch==$a and .kind=="archive") | .sha256')
 	[ -n "$file" ] || die "no Go archive for $ARCH"
-	curl -fsSL "https://go.dev/dl/$file" -o "/tmp/$file"
-	echo "$sum  /tmp/$file" | sha256sum -c - >/dev/null || die "Go archive checksum mismatch"
+	curl -fsSL "https://go.dev/dl/$file" -o "$download_dir/go.tar.gz"
+	echo "$sum  $download_dir/go.tar.gz" | sha256sum -c - >/dev/null || die "Go archive checksum mismatch"
 	rm -rf /usr/local/go
-	tar -C /usr/local -xzf "/tmp/$file"
-	rm -f "/tmp/$file"
+	tar -C /usr/local -xzf "$download_dir/go.tar.gz"
 	log "Go $ver installed"
 }
 
@@ -194,7 +193,13 @@ install_kernel_core() {
 		add-apt-repository -y ppa:amnezia/ppa >/dev/null
 	else
 		install -d -m 0755 /etc/apt/keyrings
-		curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x57290828' | gpg --dearmor -o /etc/apt/keyrings/amnezia-ppa.gpg
+		local fingerprint=75C9DD72C799870E310542E24166F2C257290828
+		curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$fingerprint" -o "$download_dir/ppa.asc"
+		local primary_keys
+		primary_keys=$(gpg --batch --with-colons --show-keys "$download_dir/ppa.asc" | awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')
+		[ "$primary_keys" = "$fingerprint" ] || die "unexpected Amnezia PPA signing key"
+		gpg --batch --dearmor -o "$download_dir/ppa.gpg" "$download_dir/ppa.asc"
+		install -m 0644 "$download_dir/ppa.gpg" /etc/apt/keyrings/amnezia-ppa.gpg
 		cat >/etc/apt/sources.list.d/amnezia-ppa.list <<-EOF
 		deb [signed-by=/etc/apt/keyrings/amnezia-ppa.gpg] https://ppa.launchpadcontent.net/amnezia/ppa/ubuntu focal main
 		EOF
@@ -254,10 +259,9 @@ install_panel() {
 	if [ -n "$PANEL_BINARY" ]; then
 		install -m 0755 "$PANEL_BINARY" /usr/local/bin/awg-panel
 	else
-		curl -fsSL "$PANEL_RELEASE/awg-panel-linux-$ARCH" -o /tmp/awg-panel ||
+		curl -fsSL "$PANEL_RELEASE/awg-panel-linux-$ARCH" -o "$download_dir/awg-panel" ||
 			die "cannot download awg-panel (private repository?). Copy the binary to the server and pass --panel-binary PATH"
-		install -m 0755 /tmp/awg-panel /usr/local/bin/awg-panel
-		rm -f /tmp/awg-panel
+		install -m 0755 "$download_dir/awg-panel" /usr/local/bin/awg-panel
 	fi
 
 	if [ ! -f /etc/awg-panel/panel.json ]; then
@@ -487,6 +491,8 @@ fi
 # before anything is installed: a taken port 80/443 stops here
 [ -n "$DOMAIN" ] && check_domain
 [ "$UPDATE" = 1 ] && backup_panel
+download_dir=$(mktemp -d /tmp/awg-install.XXXXXXXX)
+trap 'rm -rf -- "$download_dir"' EXIT
 install_packages
 [ "$AUTO_UPDATES" = 1 ] && enable_auto_updates
 install_tools
