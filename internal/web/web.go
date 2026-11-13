@@ -214,9 +214,58 @@ type flash struct {
 	Warns []string `json:"warns,omitempty"`
 }
 
-func (s *Server) setFlash(w http.ResponseWriter, f flash) {
+// maxFlashValue bounds the flash cookie's value. Browsers drop a cookie
+// whose name and value exceed 4096 bytes, and with it the whole message:
+// an error with the long output of awg-quick would show nothing at all.
+const maxFlashValue = 3600
+
+func encodeFlash(f flash) string {
 	b, _ := json.Marshal(f)
-	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: base64.RawURLEncoding.EncodeToString(b), Path: s.base,
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// cut shortens s to about three quarters of its runes and marks the cut.
+func cut(s string) string {
+	r := []rune(strings.TrimSuffix(s, "…"))
+	return string(r[:len(r)*3/4]) + "…"
+}
+
+// fitFlash shortens the longest text of f until its cookie fits.
+func fitFlash(f flash) (string, flash) {
+	f.Warns = append([]string(nil), f.Warns...)
+	for {
+		v := encodeFlash(f)
+		if len(v) <= maxFlashValue {
+			return v, f
+		}
+		longest := &f.Err
+		if len(f.OK) > len(*longest) {
+			longest = &f.OK
+		}
+		for i := range f.Warns {
+			if len(f.Warns[i]) > len(*longest) {
+				longest = &f.Warns[i]
+			}
+		}
+		if len(*longest) <= len("…") {
+			if len(f.Warns) == 0 {
+				return v, f // nothing left to shorten
+			}
+			// many tiny warnings: drop the last one
+			f.Warns = f.Warns[:len(f.Warns)-1]
+			continue
+		}
+		*longest = cut(*longest)
+	}
+}
+
+func (s *Server) setFlash(w http.ResponseWriter, f flash) {
+	value, short := fitFlash(f)
+	if short.Err != f.Err {
+		// the page shows the beginning; the rest is in the log
+		log.Printf("error shown shortened: %s", f.Err)
+	}
+	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: value, Path: s.base,
 		HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode, MaxAge: 60})
 }
 
@@ -442,7 +491,7 @@ func (s *Server) setupPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := serverPageData{Levels: levelOptions(), Form: serverForm{
-		Interface: "awg0", Endpoint: guessEndpoint(r), ListenPort: 443, Subnet: "10.66.66.0/24",
+		Interface: s.p.InterfaceName(store.Server{Interface: "awg0"}), Endpoint: guessEndpoint(r), ListenPort: 443, Subnet: "10.66.66.0/24",
 		DNS: "1.1.1.1, 1.0.0.1", MTU: 1280, Level: string(gen.Level31),
 	}}
 	s.coreData(r.Context(), &d)
@@ -502,7 +551,7 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := serverPageData{SetUp: true, Levels: levelOptions(), PubKey: sv.Keys.Public, Form: serverForm{
-		Interface: sv.Interface, Endpoint: sv.Endpoint, ListenPort: sv.ListenPort, Subnet: sv.Subnet,
+		Interface: s.p.InterfaceName(sv), Endpoint: sv.Endpoint, ListenPort: sv.ListenPort, Subnet: sv.Subnet,
 		DNS: sv.DNS, MTU: sv.MTU, WAN: sv.WAN, SNI: sv.SNI, Level: string(sv.Obf.Level), DisableCookies: sv.DisableCookies,
 	}}
 	s.coreData(r.Context(), &d)
@@ -614,6 +663,7 @@ func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	sv.Interface = s.p.InterfaceName(sv) // shown on the page
 	info := s.p.Core.Detect(r.Context())
 	s.render(w, r, "clients", "Клиенты", true, clientsPageData{
 		Server: sv, Rows: rows, HasDiag: hasDiag, Up: s.p.Core.IsUp(r.Context()), Core: info.Kind(), Tools: info.Tools,

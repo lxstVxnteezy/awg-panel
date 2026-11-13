@@ -148,7 +148,7 @@ func serve(args []string) error {
 	defer st.Close()
 
 	p := &panel.Panel{Store: st, Core: awg.New(cfg.Interface, cfg.ConfDir), Host: host.New(awg.ExecRunner{}),
-		ProbePort: cfg.ProbePort}
+		ProbePort: cfg.ProbePort, Interface: cfg.Interface}
 	secure := cfg.TLSCert != ""
 	ui, err := web.New(p, cfg.BasePath, secure)
 	if err != nil {

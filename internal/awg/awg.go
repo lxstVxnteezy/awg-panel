@@ -138,8 +138,13 @@ func (m *Manager) Sync(ctx context.Context) error {
 	if !m.IsUp(ctx) {
 		return nil
 	}
-	// awg-quick strip removes the awg-quick-only keys (Address, MTU, ...)
-	script := fmt.Sprintf(`awg syncconf %[1]s <(awg-quick strip %[1]s)`, m.Interface)
+	// awg-quick strip removes the awg-quick-only keys (Address, MTU, ...).
+	// Its output is taken first: with a bare <(awg-quick strip ...) a
+	// failing strip goes unnoticed and syncconf gets an empty config,
+	// which removes every peer.
+	script := fmt.Sprintf(`conf=$(awg-quick strip %[1]s) || exit 1
+[ -n "$conf" ] || { echo "awg-quick strip %[1]s printed nothing" >&2; exit 1; }
+awg syncconf %[1]s <(printf '%%s\n' "$conf")`, m.Interface)
 	_, err := m.Run.Run(ctx, "bash", "-c", script)
 	return err
 }
