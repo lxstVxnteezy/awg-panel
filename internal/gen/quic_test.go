@@ -232,6 +232,31 @@ func TestQuicInitialsLookLikeHTTP3(t *testing.T) {
 	}
 }
 
+// No SNI: the ClientHello a browser sends to an IP address, otherwise
+// Chrome's.
+func TestQuicInitialsWithoutSNI(t *testing.T) {
+	pkts, err := quicInitials("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := clientHelloFromInitials(t, pkts)
+	if sni, alpn := sniFromClientHello(t, hello); sni != "" || alpn != "h3" {
+		t.Errorf("sni=%q alpn=%q", sni, alpn)
+	}
+	exts := extensionTypes(t, hello)
+	if slices.Contains(exts, 0x0000) {
+		t.Error("server_name extension present")
+	}
+	for _, want := range []uint16{0x0033, 0x0039, 0x001b, 0x44cd} {
+		if !slices.Contains(exts, want) {
+			t.Errorf("extension %#04x missing", want)
+		}
+	}
+	if !isGrease(exts[0]) || !isGrease(exts[len(exts)-1]) {
+		t.Error("not wrapped in GREASE extensions")
+	}
+}
+
 func TestClientHelloIsRandomized(t *testing.T) {
 	a, _ := clientHello("vk.com", nil)
 	b, _ := clientHello("vk.com", nil)

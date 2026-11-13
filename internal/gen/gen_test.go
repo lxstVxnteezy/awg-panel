@@ -237,11 +237,21 @@ func TestServerConfigProbePort(t *testing.T) {
 }
 
 func TestDefaultSNI(t *testing.T) {
-	if sni, mismatch := DefaultSNI("VPN.Example.com"); sni != "vpn.example.com" || mismatch {
-		t.Errorf("domain endpoint: %q %v", sni, mismatch)
+	if sni := DefaultSNI("VPN.Example.com"); sni != "vpn.example.com" {
+		t.Errorf("domain endpoint: %q", sni)
 	}
-	if _, mismatch := DefaultSNI("203.0.113.5"); !mismatch {
-		t.Error("IP endpoint not reported as mismatched")
+	// an IP endpoint: no SNI, never a borrowed popular domain
+	if sni := DefaultSNI("203.0.113.5"); sni != "" {
+		t.Errorf("IP endpoint: %q", sni)
+	}
+}
+
+func TestQUICTag(t *testing.T) {
+	if got := QUICTag("vpn.example.com"); got != "<quic sni=vpn.example.com>" {
+		t.Error(got)
+	}
+	if got := QUICTag(""); got != "<quic>" {
+		t.Error(got)
 	}
 }
 

@@ -313,6 +313,34 @@ func TestClientPortRotation(t *testing.T) {
 	}
 }
 
+// An IP endpoint without SNI: the I-packets carry no SNI at all (never a
+// borrowed popular domain), and fork clients get "<quic>".
+func TestIPEndpointWithoutSNI(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newPanel(t)
+	in := setupInput()
+	in.Endpoint = "203.0.113.5"
+	warns, err := p.Setup(ctx, in)
+	if err != nil || len(warns) != 1 || !strings.Contains(string(warns[0]), "без SNI") {
+		t.Fatalf("setup: %v %v", warns, err)
+	}
+	sv, _ := p.Store.Server(ctx)
+	if sv.SNI != "" {
+		t.Fatalf("SNI %q for an IP endpoint", sv.SNI)
+	}
+	id, _ := p.AddClient(ctx, "phone")
+	c, _ := p.Store.Client(ctx, id)
+	if len(c.IPackets) == 0 || !strings.HasPrefix(c.IPackets[0], "<b 0x") {
+		t.Fatalf("I-packets %q", c.IPackets)
+	}
+	if err := p.SetClientPortRotation(ctx, id, "120-300"); err != nil {
+		t.Fatal(err)
+	}
+	if _, conf, _ := p.ClientConfig(ctx, id); !strings.Contains(conf, "\nI1 = <quic>\n") || strings.Contains(conf, "<b 0x") {
+		t.Fatalf("fork client I-packets:\n%s", conf)
+	}
+}
+
 func TestProbeView(t *testing.T) {
 	ctx := context.Background()
 	p, _ := newPanel(t)
@@ -415,5 +443,41 @@ func TestDirectDomains(t *testing.T) {
 	p.SetClientPortRotation(ctx, id, "120-300")
 	if _, conf, _ := p.ClientConfig(ctx, id); !strings.Contains(conf, "\nDirectDomains = preset:ru\n") {
 		t.Fatalf("fork client lacks DirectDomains:\n%s", conf)
+	}
+}
+
+// DisableCookies exists only from 3.1: on older levels it is dropped and
+// does not warn.
+func TestDisableCookiesOnlyOn31(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newPanel(t)
+	in := setupInput()
+	in.Level, in.DisableCookies = gen.Level20, true
+	warns, err := p.Setup(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range warns {
+		if strings.Contains(string(w), "Cookies") {
+			t.Fatalf("cookie warning on 2.0: %v", warns)
+		}
+	}
+	if sv, _ := p.Store.Server(ctx); sv.DisableCookies {
+		t.Fatal("DisableCookies stored for level 2.0")
+	}
+	in.Level = gen.Level31
+	warns, _, err = p.UpdateServer(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sv, _ := p.Store.Server(ctx); !sv.DisableCookies {
+		t.Fatal("DisableCookies not kept on 3.1")
+	}
+	found := false
+	for _, w := range warns {
+		found = found || strings.Contains(string(w), "Cookies")
+	}
+	if !found {
+		t.Fatal("no cookie warning on 3.1")
 	}
 }

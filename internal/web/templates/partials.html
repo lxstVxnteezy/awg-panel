@@ -22,7 +22,7 @@
   </label>
   <label>SNI маскировки (QUIC)
     <input name="sni" value="{{.Form.SNI}}" placeholder="по умолчанию — адрес сервера">
-    <small>Домен в I-пакетах. Должен резолвиться в IP сервера.</small>
+    <small>Домен в I-пакетах: только свой, с A-записью на IP этого сервера. Чужой домен (google, yandex) на IP VPS выдаёт туннель. Если адрес сервера — IP и поле пустое, I-пакеты идут без SNI, как браузер к IP-адресу.</small>
   </label>
   <label>Подсеть туннеля
     <input name="subnet" value="{{.Form.Subnet}}" {{if .SetUp}}readonly{{end}} required>
@@ -38,7 +38,7 @@
   <label>Внешний интерфейс (NAT)
     <input name="wan" value="{{.Form.WAN}}" placeholder="авто: из маршрута по умолчанию">
   </label>
-  <label class="check">
+  <label class="check only-31">
     <input type="checkbox" name="disable_cookies" {{if .Form.DisableCookies}}checked{{end}}>
     Отключить cookies (только 3.1). Убирает ещё один узнаваемый тип пакетов, но лишает сервер защиты от флуда хендшейками.
   </label>
