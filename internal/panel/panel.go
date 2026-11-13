@@ -58,11 +58,17 @@ type Panel struct {
 }
 
 // ApplyError means the core rejected the new configuration. The change was
-// rolled back in the database and the previous config restored.
-type ApplyError struct{ Err error }
+// rolled back in the database and the previous config restored. Restore is
+// set when the interface ran before the change and could not be brought
+// back up with the previous config: the VPN is down.
+type ApplyError struct{ Err, Restore error }
 
 func (e *ApplyError) Error() string {
-	return "ядро не приняло новую конфигурацию, изменения отменены: " + e.Err.Error()
+	msg := "ядро не приняло новую конфигурацию, изменения отменены: " + e.Err.Error()
+	if e.Restore != nil {
+		msg += ". Поднять VPN с прежней конфигурацией тоже не удалось, сейчас он выключен: " + e.Restore.Error()
+	}
+	return msg
 }
 func (e *ApplyError) Unwrap() error { return e.Err }
 
@@ -93,6 +99,25 @@ func (p *Panel) applyCore(ctx context.Context, kind applyKind) error {
 	return nil
 }
 
+// restoreCore applies the previous config after a failed change: the
+// interface ends up as it was before, running or not.
+func (p *Panel) restoreCore(ctx context.Context, kind applyKind, wasUp bool) error {
+	switch {
+	case !wasUp:
+		if kind == applySync || !p.Core.IsUp(ctx) {
+			return nil
+		}
+		// a failed first start left something half up
+		return p.Core.Down(ctx)
+	case !p.Core.IsUp(ctx):
+		return p.Core.Up(ctx)
+	case kind == applySync:
+		return p.Core.Sync(ctx)
+	default:
+		return p.Core.Restart(ctx)
+	}
+}
+
 // change runs fn in a transaction, renders the server config from the
 // result and applies it. If the core rejects it, the transaction is rolled
 // back and the previous config file is put back and applied again, so the
@@ -112,18 +137,25 @@ func (p *Panel) change(ctx context.Context, kind applyKind, fn func(s *store.Sto
 			return err
 		}
 		prev, prevErr := p.Core.ReadConfig()
+		// a failed restart leaves the interface down: remember whether it
+		// ran, so the rollback brings it back instead of leaving it off
+		wasUp := p.Core.IsUp(ctx)
 		if err := p.Core.WriteConfig(conf); err != nil {
 			return err
 		}
 		if err := p.applyCore(ctx, kind); err != nil {
+			applyErr := &ApplyError{Err: err}
 			if prevErr == nil && prev != "" {
-				if werr := p.Core.WriteConfig(prev); werr == nil {
-					if rerr := p.applyCore(ctx, kind); rerr != nil {
-						log.Printf("restoring the previous config failed too: %v", rerr)
-					}
+				if werr := p.Core.WriteConfig(prev); werr != nil {
+					applyErr.Restore = werr
+				} else {
+					applyErr.Restore = p.restoreCore(ctx, kind, wasUp)
+				}
+				if applyErr.Restore != nil {
+					log.Printf("restoring the previous config failed too: %v", applyErr.Restore)
 				}
 			}
-			return &ApplyError{err}
+			return applyErr
 		}
 		return nil
 	})

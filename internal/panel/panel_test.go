@@ -18,8 +18,9 @@ type fakeCore struct {
 	conf    string
 	up      bool
 	actions []string
-	// reject makes Sync and Restart fail for configs it matches, like an
-	// old core that does not know a key
+	// reject makes Up, Sync and Restart fail for configs it matches, like
+	// an old core that does not know a key; a failed restart leaves the
+	// interface down, as systemctl restart does
 	reject func(conf string) bool
 }
 
@@ -35,8 +36,11 @@ func (f *fakeCore) ReadConfig() (string, error)             { return f.conf, nil
 func (f *fakeCore) WriteConfig(c string) error              { f.conf = c; return nil }
 func (f *fakeCore) IsUp(context.Context) bool               { return f.up }
 func (f *fakeCore) Up(context.Context) error {
-	f.up = true
 	f.actions = append(f.actions, "up")
+	if err := f.rejected(); err != nil {
+		return err
+	}
+	f.up = true
 	return nil
 }
 func (f *fakeCore) Down(context.Context) error {
@@ -46,7 +50,12 @@ func (f *fakeCore) Down(context.Context) error {
 }
 func (f *fakeCore) Restart(context.Context) error {
 	f.actions = append(f.actions, "restart")
-	return f.rejected()
+	f.up = false
+	if err := f.rejected(); err != nil {
+		return err
+	}
+	f.up = true
+	return nil
 }
 func (f *fakeCore) Sync(context.Context) error {
 	f.actions = append(f.actions, "sync")
@@ -235,6 +244,13 @@ func TestRollbackWhenCoreRejects(t *testing.T) {
 	if core.conf != good {
 		t.Fatal("previous config not restored")
 	}
+	// the failed restart stopped the interface: the rollback starts it again
+	if !core.up || core.actions[len(core.actions)-1] != "up" || applyErr.Restore != nil {
+		t.Fatalf("VPN left down after the rollback: up=%v actions=%v restore=%v", core.up, core.actions, applyErr.Restore)
+	}
+	if strings.Contains(err.Error(), "выключен") {
+		t.Fatalf("restored, but the message says the VPN is off: %v", err)
+	}
 
 	// a rejected client add leaves no client behind
 	core.reject = func(conf string) bool { return strings.Count(conf, "[Peer]") > 1 }
@@ -252,6 +268,41 @@ func TestRollbackWhenCoreRejects(t *testing.T) {
 		t.Fatalf("add after the core accepts again: %v", err)
 	}
 	_ = id
+}
+
+// The previous config cannot be brought back up either: the error says the
+// VPN is off instead of only "changes cancelled".
+func TestRollbackReportsVPNDown(t *testing.T) {
+	ctx := context.Background()
+	p, core := newPanel(t)
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	core.reject = func(string) bool { return true } // e.g. the core binary broke
+	in := setupInput()
+	in.MTU = 1300
+	_, _, err := p.UpdateServer(ctx, in)
+	var applyErr *ApplyError
+	if !errors.As(err, &applyErr) || applyErr.Restore == nil || !strings.Contains(err.Error(), "сейчас он выключен") {
+		t.Fatalf("rollback that could not restart: %v", err)
+	}
+}
+
+// A stopped interface stays stopped after a rejected change.
+func TestRollbackKeepsStoppedInterfaceDown(t *testing.T) {
+	ctx := context.Background()
+	p, core := newPanel(t)
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	core.up = false
+	core.reject = func(string) bool { return true }
+	if _, err := p.AddClient(ctx, "phone"); err == nil {
+		t.Fatal("rejected sync accepted")
+	}
+	if core.up {
+		t.Fatalf("rollback started a stopped interface: %v", core.actions)
+	}
 }
 
 func TestReissueClient(t *testing.T) {
