@@ -2,9 +2,30 @@
 # awg-panel installer for Ubuntu 22.04/24.04 and Debian 12.
 #
 #   sudo bash install.sh [--core kernel|go|go-fork] [--panel-binary PATH]
-#                        [--panel-port N] [--panel-no-tls] [--no-panel] [--update]
-#                        [--no-auto-updates] [--restore BACKUP.db]
+#                        [--domain DOMAIN [--email E-MAIL]] [--panel-port N]
+#                        [--panel-public [--panel-no-tls]] [--panel-local]
+#                        [--no-panel] [--update] [--no-auto-updates]
+#                        [--restore BACKUP.db]
 #
+#   --domain DOMAIN  your own domain for this server: Caddy serves a cover
+#              site on TCP 443 with a Let's Encrypt certificate, the
+#              subscription links under their secret path, and (go-fork
+#              core) HTTP/3 of the same site on 127.0.0.1:8443, where the
+#              AWG port relays whatever is not AWG (AWG_FALLBACK): a probe
+#              of the VPN port sees a website. The domain needs an A record
+#              with exactly this server's IP, DNS only (no Cloudflare
+#              proxy), and TCP 80 and 443 open. Use the same domain as the
+#              server address in the panel: it becomes the SNI of the
+#              I-packets. After a move, change the A record right away.
+#              Works with --update and --restore too
+#   --email E-MAIL  Let's Encrypt account e-mail (optional)
+#   --panel-public  the panel listens on all interfaces on a random port
+#              (HTTPS, self-signed). Default: 127.0.0.1 only, opened
+#              through an SSH tunnel; nothing of the panel is reachable
+#              from outside except the subscription links via --domain
+#   --panel-local  on an installed server (--update): move a public panel
+#              to 127.0.0.1 (plain HTTP inside the SSH tunnel)
+#   --panel-no-tls  with --panel-public: plain HTTP (behind a TLS proxy)
 #   --core-binary PATH  install this amneziawg-go build instead of building
 #              one (go / go-fork cores; for development and offline servers)
 #   --update   on an installed server: back up the database, rebuild tools
@@ -37,6 +58,12 @@ UPDATE=0
 PANEL_NO_TLS=0
 AUTO_UPDATES=1
 RESTORE=""
+DOMAIN=""
+ACME_EMAIL=""
+PANEL_PUBLIC=0
+PANEL_LOCAL=0
+SITE_ROOT=/var/www/awg-site
+FALLBACK_H3=127.0.0.1:8443
 TOOLS_REPO=https://github.com/amnezia-vpn/amneziawg-tools
 GO_REPO_OFFICIAL=https://github.com/amnezia-vpn/amneziawg-go
 GO_REPO_FORK=https://github.com/lxstVxnteezy/amneziawg-go
@@ -58,7 +85,11 @@ while [ $# -gt 0 ]; do
 	--update) UPDATE=1; shift ;;
 	--no-auto-updates) AUTO_UPDATES=0; shift ;;
 	--restore) RESTORE="$2"; shift 2 ;;
-	-h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+	--domain) DOMAIN=$(printf '%s' "$2" | tr 'A-Z' 'a-z'); DOMAIN=${DOMAIN%.}; shift 2 ;;
+	--email) ACME_EMAIL="$2"; shift 2 ;;
+	--panel-public) PANEL_PUBLIC=1; shift ;;
+	--panel-local) PANEL_LOCAL=1; shift ;;
+	-h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -69,6 +100,14 @@ if [ -n "$RESTORE" ]; then
 	[ "$UPDATE" = 0 ] && [ "$INSTALL_PANEL" = 1 ] || die "--restore cannot be combined with --update or --no-panel"
 	RESTORE=$(cd "$(dirname "$RESTORE")" && pwd)/$(basename "$RESTORE")
 fi
+if [ -n "$DOMAIN" ]; then
+	[[ "$DOMAIN" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$ ]] && ! [[ "$DOMAIN" =~ ^[0-9.]+$ ]] ||
+		die "--domain $DOMAIN: a domain name like vpn.example.com (punycode for non-ASCII names)"
+	[ "$INSTALL_PANEL" = 1 ] || die "--domain needs the panel: it serves the subscription links behind the site"
+	case "$PANEL_PORT" in 80|443|8443) die "--panel-port $PANEL_PORT is taken by the site" ;; esac
+fi
+[ "$PANEL_PUBLIC" = 1 ] && [ "$PANEL_LOCAL" = 1 ] && die "--panel-public and --panel-local exclude each other"
+[ "$PANEL_NO_TLS" = 1 ] && [ "$PANEL_PUBLIC" = 0 ] && warn "--panel-no-tls: a local panel is plain HTTP inside the SSH tunnel anyway"
 [ "$(id -u)" -eq 0 ] || die "run as root"
 . /etc/os-release
 case "$ID" in ubuntu|debian) ;; *) die "unsupported OS $ID: Ubuntu or Debian only" ;; esac
@@ -208,8 +247,13 @@ install_panel() {
 
 	if [ ! -f /etc/awg-panel/panel.json ]; then
 		local args=()
-		[ -n "$PANEL_PORT" ] && args+=(-listen ":$PANEL_PORT")
-		[ "$PANEL_NO_TLS" = 1 ] && args+=(-no-tls)
+		if [ "$PANEL_PUBLIC" = 1 ]; then
+			[ -n "$PANEL_PORT" ] && args+=(-listen ":$PANEL_PORT")
+			[ "$PANEL_NO_TLS" = 1 ] && args+=(-no-tls)
+		else
+			# reachable through an SSH tunnel only: plain HTTP inside it
+			args+=(-listen "127.0.0.1:${PANEL_PORT:-$((20000 + RANDOM % 20000))}" -no-tls)
+		fi
 		CREDS=$(/usr/local/bin/awg-panel init -config /etc/awg-panel/panel.json "${args[@]}")
 	else
 		warn "/etc/awg-panel/panel.json exists, keeping it (reset the password with: awg-panel passwd)"
@@ -261,19 +305,166 @@ install_panel() {
 	fi
 }
 
+panel_is_local() { jq -r '.listen' /etc/awg-panel/panel.json | grep -qE '^(127\.|localhost:|\[::1\]:)'; }
+
 open_firewall() {
 	if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
 		local port
 		port=$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://')
-		ufw allow "$port/tcp" >/dev/null
-		warn "ufw: opened panel port $port/tcp. Open the VPN UDP port too once you choose it: ufw allow <port>/udp"
+		if ! panel_is_local; then
+			ufw allow "$port/tcp" >/dev/null
+			warn "ufw: opened panel port $port/tcp"
+		fi
+		if [ -n "$DOMAIN" ]; then
+			ufw allow 80/tcp >/dev/null
+			ufw allow 443/tcp >/dev/null
+			warn "ufw: opened 80/tcp and 443/tcp for the site"
+		fi
+		warn "ufw: open the VPN UDP port too once you choose it: ufw allow <port>/udp"
+	fi
+}
+
+# --panel-local on an installed server: the panel leaves the public
+# interfaces; its TLS is pointless inside the SSH tunnel
+make_panel_local() {
+	panel_is_local && return
+	local port
+	port=$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://')
+	log "Moving the panel to 127.0.0.1:$port"
+	jq --arg l "127.0.0.1:$port" '.listen = $l | del(.tls_cert, .tls_key)' /etc/awg-panel/panel.json >/etc/awg-panel/panel.json.new
+	chmod 600 /etc/awg-panel/panel.json.new
+	mv /etc/awg-panel/panel.json.new /etc/awg-panel/panel.json
+	if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
+		ufw delete allow "$port/tcp" >/dev/null 2>&1 || true
+	fi
+	[ "$HAVE_SYSTEMD" = 1 ] && systemctl restart awg-panel
+}
+
+# The domain must point at this server, DNS only: Let's Encrypt checks it
+# over TCP 80/443, and a probe compares the certificate and the SNI with
+# the IP it connected to.
+check_domain() {
+	local resolved local_ips ip ok=0
+	# getent fails for a name that does not resolve: not fatal here
+	resolved=$({ getent ahostsv4 "$DOMAIN" || true; } | awk '{print $1}' | sort -u)
+	if [ -z "$resolved" ]; then
+		warn "$DOMAIN does not resolve yet: add an A record with this server's IP (DNS only)."
+		warn "Caddy keeps trying to get the certificate and succeeds once the record is visible."
+		return
+	fi
+	local_ips=$(ip -4 -o addr show | awk '{split($4, a, "/"); print a[1]}')
+	for ip in $resolved; do
+		echo "$local_ips" | grep -qxF "$ip" && ok=1
+	done
+	if [ "$ok" = 1 ]; then
+		log "$DOMAIN -> $(echo $resolved) is this server"
+	else
+		warn "$DOMAIN -> $(echo $resolved), but this server has $(echo $local_ips)."
+		warn "Fine behind NAT. Otherwise fix the A record; with Cloudflare, turn the proxy off (grey cloud): "
+		warn "the domain must resolve to this server's own IP."
+	fi
+	if ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE ':(80|443)$' &&
+		! ss -ltnpH 2>/dev/null | grep -E ':(80|443) ' | grep -q caddy; then
+		die "TCP 80 or 443 is taken by another program (ss -ltnp): stop it, or install without --domain"
+	fi
+}
+
+install_caddy() {
+	log "Installing Caddy"
+	apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https gnupg >/dev/null
+	curl -fsSL 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' |
+		gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+	curl -fsSL 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' -o /etc/apt/sources.list.d/caddy-stable.list
+	apt-get update -qq
+	apt-get install -y -qq caddy >/dev/null
+	caddy version
+}
+
+# A plain page, so the site is not empty. Replace it with your own content:
+# the files in $SITE_ROOT are never overwritten.
+write_site() {
+	[ -d "$SITE_ROOT" ] && [ -n "$(ls -A "$SITE_ROOT" 2>/dev/null)" ] && return
+	install -d -m 0755 "$SITE_ROOT"
+	cat >"$SITE_ROOT/index.html" <<-EOF
+	<!doctype html>
+	<html lang="ru">
+	<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>$DOMAIN</title>
+	<style>body{font:16px/1.6 system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#222}h1{font-weight:600}</style>
+	</head>
+	<body>
+	<h1>$DOMAIN</h1>
+	<p>Сайт в разработке. Скоро здесь появится содержимое.</p>
+	</body>
+	</html>
+	EOF
+	chmod 644 "$SITE_ROOT/index.html"
+}
+
+# Caddy in front: the cover site, the subscription links and, with the
+# fork core, HTTP/3 of the site for the AWG fallback.
+setup_site() {
+	local h3="" iface caddyfile=/etc/caddy/Caddyfile
+	install_caddy
+	write_site
+	[ "$CORE" = go-fork ] && h3=$FALLBACK_H3
+	iface=$(jq -r '.interface' /etc/awg-panel/panel.json)
+
+	log "Writing $caddyfile for $DOMAIN"
+	install -d /etc/caddy
+	/usr/local/bin/awg-panel caddyfile -config /etc/awg-panel/panel.json -domain "$DOMAIN" \
+		-site "$SITE_ROOT" -h3 "$h3" ${ACME_EMAIL:+-email "$ACME_EMAIL"} >"$caddyfile.new" ||
+		die "awg-panel caddyfile failed"
+	caddy adapt --config "$caddyfile.new" --adapter caddyfile --validate >/dev/null 2>&1 ||
+		die "the generated Caddyfile does not validate: caddy adapt --config $caddyfile.new"
+	if [ -f "$caddyfile" ] && ! grep -q 'Written by awg-panel caddyfile' "$caddyfile"; then
+		cp "$caddyfile" "$caddyfile.bak.$(date +%Y%m%d%H%M%S)"
+		warn "the previous $caddyfile is saved next to it (.bak.*)"
+	fi
+	mv "$caddyfile.new" "$caddyfile"
+	chmod 644 "$caddyfile"
+
+	# subscription links point at the site, not at the SSH tunnel
+	jq --arg u "https://$DOMAIN" '.public_url = $u' /etc/awg-panel/panel.json >/etc/awg-panel/panel.json.new
+	chmod 600 /etc/awg-panel/panel.json.new
+	mv /etc/awg-panel/panel.json.new /etc/awg-panel/panel.json
+
+	local dropin=/etc/systemd/system/awg-quick@$iface.service.d/fallback.conf
+	if [ -n "$h3" ]; then
+		install -d "$(dirname "$dropin")"
+		cat >"$dropin" <<-EOF
+		# awg-panel install.sh --domain: whatever is not AWG goes to the site
+		[Service]
+		Environment=AWG_FALLBACK=$h3
+		EOF
+		# awg-quick run by the panel itself (no systemd)
+		echo "AWG_FALLBACK=$h3" >>/etc/default/awg-panel
+	else
+		rm -f "$dropin"
+		warn "core $CORE has no fallback: the VPN port stays silent to probes (the site works on TCP 443)"
+	fi
+
+	if [ "$HAVE_SYSTEMD" = 1 ]; then
+		systemctl daemon-reload
+		systemctl enable caddy >/dev/null 2>&1 || true
+		systemctl restart caddy
+		systemctl restart awg-panel
+		if [ "$UPDATE" = 0 ] && systemctl -q is-active "awg-quick@$iface"; then
+			systemctl restart "awg-quick@$iface" # pick up AWG_FALLBACK
+		fi
+	else
+		warn "no systemd: start Caddy with: caddy start --config $caddyfile"
 	fi
 }
 
 if [ "$UPDATE" = 1 ]; then
 	[ -f /etc/awg-panel/panel.json ] || [ "$INSTALL_PANEL" = 0 ] || die "--update: no installed panel found"
-	backup_panel
 fi
+# before anything is installed: a taken port 80/443 stops here
+[ -n "$DOMAIN" ] && check_domain
+[ "$UPDATE" = 1 ] && backup_panel
 install_packages
 [ "$AUTO_UPDATES" = 1 ] && enable_auto_updates
 install_tools
@@ -287,6 +478,8 @@ esac
 if [ "$INSTALL_PANEL" = 1 ]; then
 	CREDS=""
 	install_panel
+	[ "$PANEL_LOCAL" = 1 ] && make_panel_local
+	[ -n "$DOMAIN" ] && setup_site
 	open_firewall
 	if [ "$UPDATE" = 1 ] && [ "$HAVE_SYSTEMD" = 1 ]; then
 		log "Restarting the panel and the interface"
@@ -296,10 +489,12 @@ if [ "$INSTALL_PANEL" = 1 ]; then
 		done
 	fi
 	IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
+	PANEL_HOST=${IP:-<server-ip>}
+	panel_is_local && PANEL_HOST=127.0.0.1
 	echo
 	log "Done. Core: $CORE"
 	if [ -n "$CREDS" ]; then
-		echo "$CREDS" | sed "s/<server-ip>/${IP:-<server-ip>}/"
+		echo "$CREDS" | sed "s/<server-ip>/$PANEL_HOST/"
 	fi
 	if [ -n "$RESTORE" ]; then
 		echo
@@ -309,12 +504,30 @@ if [ "$INSTALL_PANEL" = 1 ]; then
 		echo "  - with an IP address as the endpoint, change it on the Сервер page and re-send the configs"
 		echo "  - turn the old server off: two servers with the same keys get in each other's way"
 	fi
+	if [ -n "$DOMAIN" ]; then
+		echo
+		echo "Site: https://$DOMAIN (Caddy, Let's Encrypt; content in $SITE_ROOT)"
+		echo "  - in the panel, use $DOMAIN as the server address: it also becomes the SNI of the I-packets"
+		[ "$CORE" = go-fork ] && echo "  - VPN port 443/UDP: probes of it get this site over HTTP/3 (AWG_FALLBACK=$FALLBACK_H3)"
+		echo "  - subscription links go through https://$DOMAIN under their secret path"
+		echo "  - the A record must stay on this server's IP (DNS only); after a move, change it right away"
+		echo "  - a cloud firewall must let TCP 80 and 443 in for the certificate"
+	fi
 	echo
 	PORT_=$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://')
-	if [ "$(jq -r '.tls_cert // ""' /etc/awg-panel/panel.json)" = "" ]; then
-		echo "The panel speaks plain HTTP. Use it through an SSH tunnel only:"
+	if panel_is_local; then
+		echo "The panel listens on 127.0.0.1 only. Open it through an SSH tunnel:"
+		echo "  ssh -L $PORT_:127.0.0.1:$PORT_ root@${IP:-server}"
+		echo "  then http://127.0.0.1:$PORT_$(jq -r '.base_path' /etc/awg-panel/panel.json)"
+		[ -n "$DOMAIN" ] || [ -n "$(jq -r '.public_url // ""' /etc/awg-panel/panel.json)" ] ||
+			echo "Subscription links need --domain (or --panel-public): until then send configs and QR codes yourself."
 	else
-		echo "The panel uses HTTPS with a self-signed certificate. An SSH tunnel hides it completely:"
+		if [ "$(jq -r '.tls_cert // ""' /etc/awg-panel/panel.json)" = "" ]; then
+			echo "The panel speaks plain HTTP on a public port. Use it through an SSH tunnel only:"
+		else
+			echo "The panel uses HTTPS with a self-signed certificate on a public port. An SSH tunnel hides it completely:"
+		fi
+		echo "  ssh -L $PORT_:127.0.0.1:$PORT_ root@${IP:-server}"
+		echo "A public panel port is one more thing a scan finds. Close it: bash install.sh --update --panel-local"
 	fi
-	echo "  ssh -L $PORT_:127.0.0.1:$PORT_ root@${IP:-server}"
 fi

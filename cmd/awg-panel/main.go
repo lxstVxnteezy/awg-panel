@@ -3,6 +3,7 @@
 //	awg-panel init   -config /etc/awg-panel/panel.json   # first run: config + admin
 //	awg-panel serve  -config /etc/awg-panel/panel.json
 //	awg-panel passwd -config /etc/awg-panel/panel.json   # reset the admin password
+//	awg-panel caddyfile -domain vpn.example.com          # cover site + subscription links for Caddy
 package main
 
 import (
@@ -49,6 +50,9 @@ type Config struct {
 	// ProbePort is the TCP port of the long transfer test on the server's
 	// tunnel address (default 8088, -1 turns it off).
 	ProbePort int `json:"probe_port,omitempty"`
+	// PublicURL is where subscription links are reachable from outside,
+	// e.g. https://vpn.example.com behind Caddy (install.sh --domain).
+	PublicURL string `json:"public_url,omitempty"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -112,6 +116,8 @@ func main() {
 		err = backup(args)
 	case "restore":
 		err = restore(args)
+	case "caddyfile":
+		err = caddyCmd(args)
 	case "version", "--version", "-v":
 		fmt.Println("awg-panel", version)
 	default:
@@ -123,7 +129,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: awg-panel {serve|init|passwd|backup|restore|version} [-config /etc/awg-panel/panel.json]")
+	fmt.Fprintln(os.Stderr, "usage: awg-panel {serve|init|passwd|backup|restore|caddyfile|version} [-config /etc/awg-panel/panel.json]")
 	os.Exit(2)
 }
 
@@ -148,6 +154,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	ui.PublicURL = cfg.PublicURL
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

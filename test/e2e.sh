@@ -50,7 +50,7 @@ run "$SRV"
 run "$CLI"
 
 echo "== installing server (core: $CORE)"
-docker exec "$SRV" bash /mnt/e2e/install.sh --core "$CORE" "${CORE_ARGS[@]}" --panel-binary /mnt/e2e/awg-panel --panel-port 8080 | tee "$WORK/install.log"
+docker exec "$SRV" bash /mnt/e2e/install.sh --core "$CORE" "${CORE_ARGS[@]}" --panel-binary /mnt/e2e/awg-panel --panel-public --panel-port 8080 | tee "$WORK/install.log"
 PASS=$(sed -n 's/^Password: //p' "$WORK/install.log")
 BASE=$(sed -n 's#^Panel: *https://[^/]*\(/.*\)#\1#p' "$WORK/install.log")
 grep -q '^TLS: .*SHA-256' "$WORK/install.log" || { echo "no TLS fingerprint in installer output"; exit 1; }
@@ -190,7 +190,7 @@ curlp -o "/tmp/move.db" "${P}server/backup.db"
 docker cp "$SRV:/tmp/move.db" "$WIN_WORK/move.db"
 run "$SRV2"
 docker exec "$SRV2" bash /mnt/e2e/install.sh --restore /mnt/e2e/move.db --core "$CORE" "${CORE_ARGS[@]}" \
-	--panel-binary /mnt/e2e/awg-panel --panel-port 8080 --no-auto-updates | tee "$WORK/move.log"
+	--panel-binary /mnt/e2e/awg-panel --panel-public --panel-port 8080 --no-auto-updates | tee "$WORK/move.log"
 grep -q 'Login:    as on the old server' "$WORK/move.log" || { echo "restore output unexpected"; exit 1; }
 docker exec -d "$SRV2" bash -c 'set -a; . /etc/default/awg-panel; exec awg-panel serve >/var/log/awg-panel.log 2>&1'
 sleep 3
