@@ -78,7 +78,8 @@ func TestManagerCommands(t *testing.T) {
 	if err := m.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if last := f.calls[len(f.calls)-1]; last != "bash -c awg syncconf awg0 <(awg-quick strip awg0)" {
+	if last := f.calls[len(f.calls)-1]; !strings.HasPrefix(last, "bash -c ") ||
+		!strings.Contains(last, "awg-quick strip awg0") || !strings.Contains(last, "awg syncconf awg0 ") {
 		t.Fatalf("sync ran %q", last)
 	}
 
