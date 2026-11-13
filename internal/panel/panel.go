@@ -54,7 +54,34 @@ type Panel struct {
 	Resolve    Resolver
 	ResolveRU  Resolver
 	LocalAddrs []netip.Addr
-	mu         sync.Mutex // serializes config changes
+	// Interface is the interface the Core manages (panel.json). It is what
+	// the pages show and what a new server is saved with; "" = whatever
+	// the database says.
+	Interface string
+	mu        sync.Mutex // serializes config changes
+}
+
+// InterfaceName is the name of the interface the panel really drives: the
+// one the Core was created for, not what an older database remembers.
+func (p *Panel) InterfaceName(sv store.Server) string {
+	if p.Interface != "" {
+		return p.Interface
+	}
+	return sv.Interface
+}
+
+// applyTimeout bounds one change of the running interface: awg-quick and
+// systemctl normally take a few seconds.
+const applyTimeout = 3 * time.Minute
+
+// detached returns a context for work on the interface that must not stop
+// halfway. A request context ends when the browser goes away (a closed
+// tab, a second click on the button), and exec would then kill awg-quick
+// or systemctl in the middle of a restart, and the rollback after it as
+// well: the interface would stay down or run a config the database does
+// not know. Values of ctx are kept, its cancellation is not.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), applyTimeout)
 }
 
 // ApplyError means the core rejected the new configuration. The change was
@@ -125,6 +152,8 @@ func (p *Panel) restoreCore(ctx context.Context, kind applyKind, wasUp bool) err
 func (p *Panel) change(ctx context.Context, kind applyKind, fn func(s *store.Store) error) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	return p.Store.InTx(ctx, func(s *store.Store) error {
 		if err := fn(s); err != nil {
 			return err
@@ -242,6 +271,10 @@ func (in *SetupInput) validate() ([]Warning, error) {
 
 // Setup creates the server and brings the interface up.
 func (p *Panel) Setup(ctx context.Context, in SetupInput) ([]Warning, error) {
+	if p.Interface != "" {
+		// the interface is chosen in panel.json, not in the form
+		in.Interface = p.Interface
+	}
 	warns, err := in.validate()
 	if err != nil {
 		return nil, err
@@ -272,7 +305,10 @@ func (p *Panel) UpdateServer(ctx context.Context, in SetupInput) (warns []Warnin
 		if err != nil {
 			return err
 		}
-		in.Interface = sv.Interface // renaming the interface is not supported
+		// renaming the interface is not supported; a database that
+		// remembers another name than the one in use is corrected
+		sv.Interface = p.InterfaceName(sv)
+		in.Interface = sv.Interface
 		if warns, err = in.validate(); err != nil {
 			return err
 		}
@@ -634,6 +670,8 @@ func (p *Panel) Bootstrap(ctx context.Context) error {
 func (p *Panel) Start(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	conf, err := renderServer(ctx, p.Store, p.ProbePort)
 	if err != nil {
 		return err
@@ -647,6 +685,8 @@ func (p *Panel) Start(ctx context.Context) error {
 func (p *Panel) Stop(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	return p.Core.Down(ctx)
 }
 
