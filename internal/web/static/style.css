@@ -480,3 +480,6 @@ ol.steps code { overflow-wrap: anywhere; }
 
 /* addresses must not break mid-way in tables */
 .clients td code { white-space: nowrap; }
+
+/* settings that exist only on AWG 3.1: hidden while another level is picked */
+form:has(select[name="level"] option:not([value="3.1"]):checked) .only-31 { display: none; }

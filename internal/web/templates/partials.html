@@ -38,7 +38,7 @@
   <label>Внешний интерфейс (NAT)
     <input name="wan" value="{{.Form.WAN}}" placeholder="авто: из маршрута по умолчанию">
   </label>
-  <label class="check">
+  <label class="check only-31">
     <input type="checkbox" name="disable_cookies" {{if .Form.DisableCookies}}checked{{end}}>
     Отключить cookies (только 3.1). Убирает ещё один узнаваемый тип пакетов, но лишает сервер защиты от флуда хендшейками.
   </label>

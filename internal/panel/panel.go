@@ -196,6 +196,11 @@ func (in *SetupInput) validate() ([]Warning, error) {
 	if in.Level.Legacy() {
 		warns = append(warns, Warning(fmt.Sprintf("Уровень %s уязвим к блокировкам: Amnezia сообщает, что 1.5 и 2.0 уже блокируются, и рекомендует 3.1. Оставляйте его, только если старые клиенты или ядро не понимают 3.x.", in.Level)))
 	}
+	if !in.Level.HasTrailersAndCookies() {
+		// the key exists only from 3.1 on: older cores and clients would
+		// reject it, and it is not rendered for them anyway
+		in.DisableCookies = false
+	}
 	if in.DisableCookies {
 		warns = append(warns, "Cookies отключены: у сервера нет защиты от флуда хендшейками.")
 	}

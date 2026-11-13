@@ -417,3 +417,39 @@ func TestDirectDomains(t *testing.T) {
 		t.Fatalf("fork client lacks DirectDomains:\n%s", conf)
 	}
 }
+
+// DisableCookies exists only from 3.1: on older levels it is dropped and
+// does not warn.
+func TestDisableCookiesOnlyOn31(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newPanel(t)
+	in := setupInput()
+	in.Level, in.DisableCookies = gen.Level20, true
+	warns, err := p.Setup(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range warns {
+		if strings.Contains(string(w), "Cookies") {
+			t.Fatalf("cookie warning on 2.0: %v", warns)
+		}
+	}
+	if sv, _ := p.Store.Server(ctx); sv.DisableCookies {
+		t.Fatal("DisableCookies stored for level 2.0")
+	}
+	in.Level = gen.Level31
+	warns, _, err = p.UpdateServer(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sv, _ := p.Store.Server(ctx); !sv.DisableCookies {
+		t.Fatal("DisableCookies not kept on 3.1")
+	}
+	found := false
+	for _, w := range warns {
+		found = found || strings.Contains(string(w), "Cookies")
+	}
+	if !found {
+		t.Fatal("no cookie warning on 3.1")
+	}
+}
