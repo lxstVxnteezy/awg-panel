@@ -69,6 +69,9 @@ GO_REPO_OFFICIAL=https://github.com/amnezia-vpn/amneziawg-go
 GO_REPO_FORK=https://github.com/lxstVxnteezy/amneziawg-go
 PANEL_RELEASE=https://github.com/lxstVxnteezy/awg-panel/releases/latest/download
 SRC=/usr/local/src/awg-panel-build
+PANEL_JSON=/etc/awg-panel/panel.json
+# environment of `awg-panel serve` and of the awg-quick it runs without systemd
+DEFAULT_ENV=/etc/default/awg-panel
 
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
@@ -226,6 +229,18 @@ install_go_core() {
 	fi
 }
 
+# set_default_env KEY [VALUE] sets KEY in $DEFAULT_ENV, or removes it when
+# no value is given. Other lines stay: an update without --domain must not
+# lose AWG_FALLBACK, which an earlier run with --domain wrote.
+set_default_env() {
+	install -d "$(dirname "$DEFAULT_ENV")"
+	touch "$DEFAULT_ENV"
+	sed -i "/^$1=/d" "$DEFAULT_ENV"
+	if [ $# -ge 2 ]; then
+		echo "$1=$2" >>"$DEFAULT_ENV"
+	fi
+}
+
 backup_panel() {
 	if [ -x /usr/local/bin/awg-panel ] && [ -f /etc/awg-panel/panel.json ]; then
 		log "Backing up the panel database"
@@ -283,9 +298,9 @@ install_panel() {
 	install -d -m 0700 /etc/amnezia/amneziawg
 	# for `awg-panel serve` started by hand (no systemd): pick the core
 	if [ -x /usr/local/bin/amneziawg-go ] && [ "$CORE" != kernel ]; then
-		echo "WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go" >/etc/default/awg-panel
+		set_default_env WG_QUICK_USERSPACE_IMPLEMENTATION /usr/local/bin/amneziawg-go
 	else
-		: >/etc/default/awg-panel
+		set_default_env WG_QUICK_USERSPACE_IMPLEMENTATION
 	fi
 	if [ -n "$RESTORE" ]; then
 		log "Restoring the panel from $RESTORE"
@@ -305,7 +320,7 @@ install_panel() {
 	fi
 }
 
-panel_is_local() { jq -r '.listen' /etc/awg-panel/panel.json | grep -qE '^(127\.|localhost:|\[::1\]:)'; }
+panel_is_local() { jq -r '.listen' "$PANEL_JSON" | grep -qE '^(127\.|localhost:|\[::1\]:)'; }
 
 open_firewall() {
 	if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
@@ -327,17 +342,23 @@ open_firewall() {
 # --panel-local on an installed server: the panel leaves the public
 # interfaces; its TLS is pointless inside the SSH tunnel
 make_panel_local() {
-	panel_is_local && return
+	if panel_is_local; then
+		return 0
+	fi
 	local port
-	port=$(jq -r '.listen' /etc/awg-panel/panel.json | sed 's/.*://')
+	port=$(jq -r '.listen' "$PANEL_JSON" | sed 's/.*://')
 	log "Moving the panel to 127.0.0.1:$port"
-	jq --arg l "127.0.0.1:$port" '.listen = $l | del(.tls_cert, .tls_key)' /etc/awg-panel/panel.json >/etc/awg-panel/panel.json.new
-	chmod 600 /etc/awg-panel/panel.json.new
-	mv /etc/awg-panel/panel.json.new /etc/awg-panel/panel.json
+	jq --arg l "127.0.0.1:$port" '.listen = $l | del(.tls_cert, .tls_key)' "$PANEL_JSON" >"$PANEL_JSON.new"
+	chmod 600 "$PANEL_JSON.new"
+	mv "$PANEL_JSON.new" "$PANEL_JSON"
 	if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
 		ufw delete allow "$port/tcp" >/dev/null 2>&1 || true
 	fi
-	[ "$HAVE_SYSTEMD" = 1 ] && systemctl restart awg-panel
+	# an if, not `[ ... ] && ...`: as the last command of the function a
+	# false test would be its status and stop the script (set -e)
+	if [ "$HAVE_SYSTEMD" = 1 ]; then
+		systemctl restart awg-panel
+	fi
 }
 
 # The domain must point at this server, DNS only: Let's Encrypt checks it
@@ -440,9 +461,10 @@ setup_site() {
 		Environment=AWG_FALLBACK=$h3
 		EOF
 		# awg-quick run by the panel itself (no systemd)
-		echo "AWG_FALLBACK=$h3" >>/etc/default/awg-panel
+		set_default_env AWG_FALLBACK "$h3"
 	else
 		rm -f "$dropin"
+		set_default_env AWG_FALLBACK
 		warn "core $CORE has no fallback: the VPN port stays silent to probes (the site works on TCP 443)"
 	fi
 

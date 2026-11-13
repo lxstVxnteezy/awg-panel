@@ -6,6 +6,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 test:
 	go vet ./...
 	go test ./...
+	bash test/install_test.sh
 
 build:
 	mkdir -p dist
