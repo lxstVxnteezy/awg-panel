@@ -32,7 +32,7 @@ func TestSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := s.NewSession(ctx, a.ID, time.Hour)
+	tok, err := s.NewSession(ctx, a, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,19 +42,21 @@ func TestSessions(t *testing.T) {
 	if _, err := s.SessionAdmin(ctx, tok+"x"); !errors.Is(err, ErrNotFound) {
 		t.Fatal("wrong token accepted")
 	}
-	expired, _ := s.NewSession(ctx, a.ID, -time.Minute)
+	expired, _ := s.NewSession(ctx, a, -time.Minute)
 	if _, err := s.SessionAdmin(ctx, expired); !errors.Is(err, ErrNotFound) {
 		t.Fatal("expired session accepted")
 	}
-	if err := s.DeleteAdminSessions(ctx, a.ID); err != nil {
+	if err := s.UpsertAdmin(ctx, "admin", "h2"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SessionAdmin(ctx, tok); !errors.Is(err, ErrNotFound) {
 		t.Fatal("session survived logout everywhere")
 	}
-	// password change keeps a single admin row
-	if err := s.UpsertAdmin(ctx, "admin", "h2"); err != nil {
-		t.Fatal(err)
+	if _, err := s.NewSession(ctx, a, time.Hour); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("login with superseded password hash: %v", err)
+	}
+	if err := s.ChangePassword(ctx, a, "stale-password-change"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("changed password after a concurrent reset: %v", err)
 	}
 	if n, _ := s.AdminCount(ctx); n != 1 {
 		t.Fatalf("%d admins", n)
@@ -179,13 +181,47 @@ func TestMigrateFirstReleaseDatabase(t *testing.T) {
 	if v != len(migrations) {
 		t.Fatalf("user_version %d, want %d", v, len(migrations))
 	}
+	if err := s.RecordAudit(ctx, AuditEvent{Actor: "admin", Action: "client.delete", ClientID: clients[0].ID, Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteClient(ctx, clients[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	s.Close()
 
 	// opening again is a no-op
 	if s2, err := Open(path); err != nil {
 		t.Fatalf("reopen: %v", err)
 	} else {
-		s2.Close()
+		defer s2.Close()
+		events, err := s2.AuditEvents(ctx, 0, 10)
+		if err != nil || len(events) != 1 || events[0].ClientID != clients[0].ID || events[0].At.IsZero() {
+			t.Fatalf("audit after client deletion and reopen: %+v, %v", events, err)
+		}
+	}
+}
+
+func TestAuditPagination(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	at := time.Unix(1700000000, 0)
+	record := func(action string, success bool) {
+		t.Helper()
+		if err := s.RecordAudit(ctx, AuditEvent{At: at, Actor: "operator", Action: action, Success: success}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("login", true)
+	record("setup", false)
+	record("setup", true)
+	page, err := s.AuditEvents(ctx, 0, 2)
+	if err != nil || len(page) != 2 || !page[0].Success || page[1].Success || page[0].ID <= page[1].ID {
+		t.Fatalf("first page: %+v, %v", page, err)
+	}
+	record("logout", true)
+	next, err := s.AuditEvents(ctx, page[1].ID, 2)
+	if err != nil || len(next) != 1 || next[0].Actor != "operator" || next[0].Action != "login" || !next[0].At.Equal(at) {
+		t.Fatalf("second page after concurrent append: %+v, %v", next, err)
 	}
 }
 
@@ -284,5 +320,57 @@ func TestProbeRuns(t *testing.T) {
 	}
 	if runs, _ := s.ProbeRuns(ctx, id, 100); len(runs) != 0 {
 		t.Fatal("runs survived the client")
+	}
+}
+
+// Runs recorded before migration 8 were all downloads: after the upgrade
+// they read as such, and new runs keep their direction.
+func TestMigrateProbeDirection(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v7.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v := 0; v < 7; v++ {
+		if _, err := db.Exec(migrations[v]); err != nil {
+			t.Fatalf("migration %d: %v", v+1, err)
+		}
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO clients(id, name, private_key, public_key, psk, address, created_at)
+		VALUES(1, 'old', 'priv', 'pub', 'psk', '10.66.66.2', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO probe_runs(client_id, started_at, duration_ms, requested, acked, progress_ms, result)
+		VALUES(1, 1000, 21000, 52428800, 16384, 400, 'stalled')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.AddProbeRun(ctx, ProbeRun{ClientID: 1, Direction: ProbeUp, StartedAt: time.UnixMilli(2000),
+		Duration: time.Second, Requested: 1 << 20, Acked: 1 << 20, Progress: time.Second, Result: ProbeComplete}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddProbeRun(ctx, ProbeRun{ClientID: 1, StartedAt: time.UnixMilli(3000), Result: ProbeAborted}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.ProbeRuns(ctx, 1, 10)
+	if err != nil || len(runs) != 3 {
+		t.Fatalf("runs: %+v %v", runs, err)
+	}
+	// newest first: unset direction, upload, the old run
+	if runs[0].Direction != ProbeDown || runs[1].Direction != ProbeUp || runs[2].Direction != ProbeDown || runs[2].Acked != 16384 {
+		t.Fatalf("directions: %q %q %q", runs[0].Direction, runs[1].Direction, runs[2].Direction)
+	}
+	if err := s.AddProbeRun(ctx, ProbeRun{ClientID: 1, Direction: "sideways", StartedAt: time.UnixMilli(4000), Result: ProbeAborted}); err == nil {
+		t.Fatal("an unknown direction was stored")
 	}
 }

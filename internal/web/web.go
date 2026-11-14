@@ -45,14 +45,15 @@ const (
 )
 
 type Server struct {
-	p       *panel.Panel
-	base    string // always starts and ends with "/"
-	secure  bool   // served over TLS: Secure cookies
-	pages   map[string]*template.Template
-	subPage *template.Template
-	sub     string // secret path of subscription links, not the admin path
-	limiter *loginLimiter
-	now     func() time.Time
+	p              *panel.Panel
+	base           string // always starts and ends with "/"
+	secure         bool   // served over TLS: Secure cookies
+	pages          map[string]*template.Template
+	subPage        *template.Template
+	sub            string // secret path of subscription links, not the admin path
+	limiter        *loginLimiter
+	passwordChecks chan struct{}
+	now            func() time.Time
 	// PublicURL is where clients reach the subscription links, e.g.
 	// https://vpn.example.com (Caddy on 443, install.sh --domain). Empty:
 	// the host the admin reached the panel by.
@@ -66,7 +67,7 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 		base = "/"
 	}
 	s := &Server{p: p, base: base, secure: secure, pages: map[string]*template.Template{},
-		limiter: newLoginLimiter(), now: time.Now}
+		limiter: newLoginLimiter(), passwordChecks: make(chan struct{}, 4), now: time.Now}
 	funcs := template.FuncMap{
 		"base":       func() string { return s.base },
 		"icon":       func(name string) template.HTML { return iconHTML(s.base+"static/", name) },
@@ -81,7 +82,7 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 			return panel.Online(c, s.now())
 		},
 	}
-	for _, page := range []string{"login", "setup", "clients", "client", "server", "account", "diagnostics"} {
+	for _, page := range []string{"login", "setup", "clients", "client", "server", "account", "diagnostics", "audit"} {
 		t, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("template %s: %w", page, err)
@@ -127,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+b+"server/{action}", s.auth(s.serverAction))
 	mux.HandleFunc("GET "+b+"server/backup.db", s.auth(s.downloadBackup))
 	mux.HandleFunc("GET "+b+"diagnostics", s.auth(s.diagnosticsPage))
+	mux.HandleFunc("GET "+b+"audit", s.auth(s.auditPage))
 	mux.HandleFunc("GET "+b+"account", s.auth(s.accountPage))
 	mux.HandleFunc("POST "+b+"account", s.auth(s.changePassword))
 	mux.HandleFunc("GET "+b+"api/clients", s.auth(s.apiClients))
@@ -307,7 +309,7 @@ type pageData struct {
 	Data   any
 }
 
-func (s *Server) render(w http.ResponseWriter, r *http.Request, page, title string, authed bool, data any) {
+func (s *Server) render(w http.ResponseWriter, r *http.Request, page, title string, authed bool, data any) error {
 	nav := page
 	switch page {
 	case "client":
@@ -319,7 +321,9 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, page, title stri
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.pages[page].Execute(w, pd); err != nil {
 		log.Printf("render %s: %v", page, err)
+		return err
 	}
+	return nil
 }
 
 // ---- login ----
@@ -337,6 +341,24 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	select {
+	case s.passwordChecks <- struct{}{}:
+		defer func() { <-s.passwordChecks }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "Слишком много одновременных попыток входа.", http.StatusTooManyRequests)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			http.Error(w, "Слишком большая форма входа.", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "Некорректная форма входа.", http.StatusBadRequest)
+		}
+		return
+	}
 	ip := clientIP(r)
 	if wait := s.limiter.blocked(ip, s.now()); wait > 0 {
 		s.redirect(w, r, "login", flash{Err: fmt.Sprintf("Слишком много попыток. Подождите %s.", wait.Round(time.Second))})
@@ -356,19 +378,30 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.reset(ip)
-	token, err := s.p.Store.NewSession(r.Context(), a.ID, sessionTTL)
+	token, err := s.p.Store.NewSession(r.Context(), a, sessionTTL)
+	if errors.Is(err, store.ErrNotFound) {
+		s.redirect(w, r, "login", flash{Err: "Пароль изменился. Войдите заново."})
+		return
+	}
 	if err != nil {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: s.base, HttpOnly: true,
 		Secure: s.secure, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds())})
+	s.recordAdminAction(r, a.ID, "Вход в панель", 0, true)
 	s.redirect(w, r, "", flash{})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		s.p.Store.DeleteSession(r.Context(), c.Value)
+	c, err := r.Cookie(sessionCookie)
+	if err == nil {
+		err = s.p.Store.DeleteSession(r.Context(), c.Value)
+	}
+	s.recordAdminAction(r, adminID(r), "Выход из панели", 0, err == nil)
+	if err != nil {
+		http.Error(w, "Не удалось завершить сессию.", http.StatusInternalServerError)
+		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: s.base, MaxAge: -1, HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode})
 	s.redirect(w, r, "login", flash{})
@@ -527,11 +560,14 @@ func parseServerForm(r *http.Request) panel.SetupInput {
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
+	const action = "Первичная настройка сервера"
 	if _, err := s.p.Store.Server(r.Context()); err == nil {
+		s.recordAdminAction(r, adminID(r), action, 0, false)
 		s.redirect(w, r, "server", flash{Err: "Сервер уже настроен."})
 		return
 	}
 	warns, err := s.p.Setup(r.Context(), parseServerForm(r))
+	s.recordAdminAction(r, adminID(r), action, 0, err == nil)
 	if err != nil {
 		// nothing was saved: the form can simply be sent again
 		s.redirect(w, r, "setup", flash{Err: err.Error(), Warns: warnStrings(warns)})
@@ -568,6 +604,7 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
 	warns, changed, err := s.p.UpdateServer(r.Context(), parseServerForm(r))
+	s.recordAdminAction(r, adminID(r), "Изменение настроек сервера", 0, err == nil)
 	if err != nil {
 		s.redirect(w, r, "server", flash{Err: err.Error(), Warns: warnStrings(warns)})
 		return
@@ -583,17 +620,24 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var err error
 	var ok string
+	var action string
 	switch r.PathValue("action") {
 	case "start":
+		action = "Запуск интерфейса"
 		err, ok = s.p.Start(ctx), "Интерфейс запущен."
 	case "stop":
+		action = "Остановка интерфейса"
 		err, ok = s.p.Stop(ctx), "Интерфейс остановлен."
 	case "restart":
+		action = "Перезапуск интерфейса"
 		err, ok = s.p.Restart(ctx), "Интерфейс перезапущен."
 	case "regenerate":
+		action = "Обновление параметров обфускации"
 		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."
 	case "reboot":
+		action = "Запрос перезагрузки сервера"
 		if s.p.Host == nil {
+			s.recordAdminAction(r, adminID(r), action, 0, false)
 			http.NotFound(w, r)
 			return
 		}
@@ -602,6 +646,7 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	s.recordAdminAction(r, adminID(r), action, 0, err == nil)
 	if err != nil {
 		s.redirect(w, r, "server", flash{Err: err.Error()})
 		return
@@ -613,6 +658,10 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 // server and the clients. It is what `install.sh --restore` takes on a new
 // server when the old IP is blocked.
 func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request) {
+	var sent bool
+	defer func() {
+		s.recordAdminAction(r, adminID(r), "Скачивание резервной копии", 0, sent)
+	}()
 	dir, err := os.MkdirTemp("", "awgp-backup-")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -633,7 +682,8 @@ func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="awg-panel-%s.db"`, s.now().Format("20060102-1504")))
 	w.Header().Set("Cache-Control", "no-store")
-	io.Copy(w, f)
+	_, err = io.Copy(w, f)
+	sent = err == nil
 }
 
 // ---- clients ----
@@ -673,6 +723,7 @@ func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) addClient(w http.ResponseWriter, r *http.Request) {
 	id, err := s.p.AddClient(r.Context(), r.PostFormValue("name"))
+	s.recordAdminAction(r, adminID(r), "Создание клиента", id, err == nil)
 	if err != nil {
 		s.redirect(w, r, "", flash{Err: err.Error()})
 		return
@@ -709,6 +760,10 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, conf, err := s.p.ClientConfig(r.Context(), id)
+	var shown bool
+	defer func() {
+		s.recordAdminAction(r, adminID(r), "Просмотр конфига клиента", id, shown)
+	}()
 	if errors.Is(err, store.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -739,7 +794,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		d.QRError = fmt.Sprintf("Конфиг (%s) больше, чем помещается в QR-код (около %s): его увеличивают I-пакеты маскировки. Используйте файл или ссылку.",
 			humanBytes(int64(len(conf))), humanBytes(maxQRBytes))
 	}
-	s.render(w, r, "client", c.Name, true, d)
+	shown = s.render(w, r, "client", c.Name, true, d) == nil
 }
 
 // safeFilename keeps what client apps accept as a tunnel name.
@@ -766,13 +821,18 @@ func (s *Server) clientConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, conf, err := s.p.ClientConfig(r.Context(), id)
+	var sent bool
+	defer func() {
+		s.recordAdminAction(r, adminID(r), "Скачивание конфига клиента", id, sent)
+	}()
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.conf"`, safeFilename(c.Name)))
-	w.Write([]byte(conf))
+	_, err = io.WriteString(w, conf)
+	sent = err == nil
 }
 
 func (s *Server) clientQR(w http.ResponseWriter, r *http.Request) {
@@ -782,6 +842,8 @@ func (s *Server) clientQR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, conf, err := s.p.ClientConfig(r.Context(), id)
+	var sent bool
+	defer func() { s.recordAdminAction(r, adminID(r), "Выдача QR-кода клиента", id, sent) }()
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -792,7 +854,8 @@ func (s *Server) clientQR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
-	w.Write(png)
+	_, err = w.Write(png)
+	sent = err == nil
 }
 
 func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
@@ -805,18 +868,25 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 	back := fmt.Sprintf("clients/%d", id)
 	var err error
 	var msg string
+	var action string
 	switch r.PathValue("action") {
 	case "enable":
+		action = "Включение клиента"
 		err, msg = s.p.SetClientEnabled(ctx, id, true), "Клиент включён."
 	case "disable":
+		action = "Отключение клиента"
 		err, msg = s.p.SetClientEnabled(ctx, id, false), "Клиент отключён."
 	case "delete":
+		action = "Удаление клиента"
 		err, msg, back = s.p.DeleteClient(ctx, id), "Клиент удалён.", ""
 	case "sub-new":
+		action = "Создание ссылки подписки"
 		err, msg = s.p.NewSubLink(ctx, id), "Ссылка создана. Старая ссылка, если была, больше не работает."
 	case "sub-off":
+		action = "Отзыв ссылки подписки"
 		err, msg = s.p.RemoveSubLink(ctx, id), "Ссылка отключена."
 	case "reissue":
+		action = "Перевыпуск конфига клиента"
 		err, msg = s.p.ReissueClient(ctx, id), "Конфиг перевыпущен: старый больше не работает. Передайте клиенту новый."
 	case "port-rotation":
 		rang := ""
@@ -827,11 +897,14 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		err = s.p.SetClientPortRotation(ctx, id, rang)
+		action = "Изменение режима форка клиента"
 		msg = "Режим форка выключен: конфиг подходит для любых приложений."
 		if rang != "" {
 			msg = "Режим форка включён: смена порта и I-пакеты, которые клиент собирает сам. Этот конфиг импортируется только в AmneziaWG lxst (форк)."
 		}
 		if err == nil && rang != "" {
+			s.recordAdminAction(r, adminID(r), action, id, true)
+			action = "Изменение раздельного туннелирования клиента"
 			direct := strings.TrimSpace(r.PostFormValue("direct_extra"))
 			if r.PostFormValue("direct_ru") == "on" {
 				direct = panel.PresetRU + ", " + direct
@@ -844,6 +917,7 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	s.recordAdminAction(r, adminID(r), action, id, err == nil)
 	if err != nil {
 		s.redirect(w, r, back, flash{Err: err.Error()})
 		return
@@ -911,6 +985,8 @@ func HashPassword(pw string) (string, error) {
 }
 
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	var changed bool
+	defer func() { s.recordAdminAction(r, adminID(r), "Смена пароля", 0, changed) }()
 	ctx := r.Context()
 	a, err := s.p.Store.AdminByID(ctx, adminID(r))
 	if err != nil {
@@ -931,12 +1007,16 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "account", flash{Err: err.Error()})
 		return
 	}
-	if err := s.p.Store.UpsertAdmin(ctx, a.Username, hash); err != nil {
+	err = s.p.Store.ChangePassword(ctx, a, hash)
+	if errors.Is(err, store.ErrNotFound) {
+		s.redirect(w, r, "login", flash{Err: "Пароль изменился. Войдите заново."})
+		return
+	}
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// log out every other session
-	s.p.Store.DeleteAdminSessions(ctx, a.ID)
+	changed = true
 	s.redirect(w, r, "login", flash{OK: "Пароль изменён. Войдите заново."})
 }
 

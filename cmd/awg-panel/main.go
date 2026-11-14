@@ -264,7 +264,7 @@ func initCmd(args []string) error {
 	}
 
 	pw := randomString(20)
-	if err := setPassword(cfg, *user, pw); err != nil {
+	if err := setPassword(cfg, *user, pw, "Инициализация панели"); err != nil {
 		return err
 	}
 	_, port, _ := net.SplitHostPort(cfg.Listen)
@@ -281,7 +281,11 @@ func initCmd(args []string) error {
 	return nil
 }
 
-func setPassword(cfg Config, user, pw string) error {
+func recordCLI(ctx context.Context, st *store.Store, action string) error {
+	return st.RecordAudit(ctx, store.AuditEvent{At: time.Now(), Actor: "Локальная CLI", Action: action, Success: true})
+}
+
+func setPassword(cfg Config, user, pw, action string) error {
 	hash, err := web.HashPassword(pw)
 	if err != nil {
 		return err
@@ -292,13 +296,12 @@ func setPassword(cfg Config, user, pw string) error {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	if err := st.UpsertAdmin(ctx, user, hash); err != nil {
-		return err
-	}
-	if a, err := st.AdminByName(ctx, user); err == nil {
-		st.DeleteAdminSessions(ctx, a.ID)
-	}
-	return nil
+	return st.InTx(ctx, func(tx *store.Store) error {
+		if err := tx.UpsertAdmin(ctx, user, hash); err != nil {
+			return err
+		}
+		return recordCLI(ctx, tx, action)
+	})
 }
 
 // backup writes a consistent copy of the database (server and client keys,
@@ -325,8 +328,12 @@ func backup(args []string) error {
 		return err
 	}
 	defer st.Close()
-	if err := st.Backup(context.Background(), *out); err != nil {
+	ctx := context.Background()
+	if err := st.Backup(ctx, *out); err != nil {
 		return err
+	}
+	if err := recordCLI(ctx, st, "Создание резервной копии"); err != nil {
+		return fmt.Errorf("backup saved to %s, but recording the audit event failed: %w", *out, err)
 	}
 	fmt.Println(*out)
 	return nil
@@ -388,8 +395,17 @@ func restore(args []string) error {
 		// the counters of the new machine's interface start from zero
 		err = st.ResetCounterBaseline(ctx)
 	}
+	if err == nil {
+		err = st.ClearSessions(ctx)
+	}
+	if err == nil {
+		// The event becomes visible only if this prepared database is installed.
+		err = recordCLI(ctx, st, "Восстановление резервной копии")
+	}
 	_, svErr := st.Server(ctx)
-	st.Close()
+	if closeErr := st.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", fs.Arg(0), err)
 	}
@@ -445,7 +461,7 @@ func passwd(args []string) error {
 		}
 		pw = strings.TrimRight(line, "\r\n")
 	}
-	if err := setPassword(cfg, *user, pw); err != nil {
+	if err := setPassword(cfg, *user, pw, "Сброс пароля администратора"); err != nil {
 		return err
 	}
 	if !*stdin {
