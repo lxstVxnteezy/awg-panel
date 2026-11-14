@@ -103,6 +103,8 @@ CREATE TABLE IF NOT EXISTS clients (
 	CREATE INDEX probe_runs_client ON probe_runs(client_id, started_at);`,
 	// 6: split tunneling by domain for clients on the fork
 	`ALTER TABLE clients ADD COLUMN direct_domains TEXT NOT NULL DEFAULT '';`,
+	// 7: long transfer tests in both directions
+	`ALTER TABLE probe_runs ADD COLUMN direction TEXT NOT NULL DEFAULT 'down';`,
 }
 
 func migrate(db *sql.DB) error {
@@ -645,10 +647,20 @@ const (
 	ProbeAborted  ProbeResult = "aborted"  // the client closed the connection while data flowed
 )
 
-// ProbeRun is one long transfer test: how much of Requested the client
-// acknowledged (TCP), and when the last progress happened.
+// ProbeDirection is which way a long transfer test sent its data.
+type ProbeDirection string
+
+const (
+	ProbeDown ProbeDirection = "down" // server to device: what the device received
+	ProbeUp   ProbeDirection = "up"   // device to server: what the server received
+)
+
+// ProbeRun is one long transfer test: how much of Requested arrived (for
+// a download, what the client's TCP acknowledged; for an upload, what the
+// server read), and when the last progress happened.
 type ProbeRun struct {
 	ClientID  int64
+	Direction ProbeDirection // "" is ProbeDown
 	StartedAt time.Time
 	Duration  time.Duration // until the end or the stall was declared
 	Requested int64
@@ -662,9 +674,16 @@ const MaxProbeRuns = 20
 
 func (s *Store) AddProbeRun(ctx context.Context, r ProbeRun) error {
 	return s.InTx(ctx, func(s *Store) error {
-		if _, err := s.q.ExecContext(ctx, `INSERT INTO probe_runs(client_id, started_at, duration_ms, requested, acked, progress_ms, result)
-			VALUES(?, ?, ?, ?, ?, ?, ?)`, r.ClientID, r.StartedAt.UnixMilli(), r.Duration.Milliseconds(), r.Requested,
-			r.Acked, r.Progress.Milliseconds(), string(r.Result)); err != nil {
+		dir := r.Direction
+		if dir == "" {
+			dir = ProbeDown
+		}
+		if dir != ProbeDown && dir != ProbeUp {
+			return fmt.Errorf("probe direction %q", dir)
+		}
+		if _, err := s.q.ExecContext(ctx, `INSERT INTO probe_runs(client_id, started_at, duration_ms, requested, acked, progress_ms, result, direction)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, r.ClientID, r.StartedAt.UnixMilli(), r.Duration.Milliseconds(), r.Requested,
+			r.Acked, r.Progress.Milliseconds(), string(r.Result), string(dir)); err != nil {
 			return err
 		}
 		_, err := s.q.ExecContext(ctx, `DELETE FROM probe_runs WHERE client_id = ? AND id NOT IN
@@ -675,7 +694,7 @@ func (s *Store) AddProbeRun(ctx context.Context, r ProbeRun) error {
 
 // ProbeRuns returns a client's latest runs, newest first.
 func (s *Store) ProbeRuns(ctx context.Context, clientID int64, limit int) ([]ProbeRun, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT started_at, duration_ms, requested, acked, progress_ms, result FROM probe_runs
+	rows, err := s.q.QueryContext(ctx, `SELECT started_at, duration_ms, requested, acked, progress_ms, result, direction FROM probe_runs
 		WHERE client_id = ? ORDER BY started_at DESC, id DESC LIMIT ?`, clientID, limit)
 	if err != nil {
 		return nil, err
@@ -684,13 +703,14 @@ func (s *Store) ProbeRuns(ctx context.Context, clientID int64, limit int) ([]Pro
 	var out []ProbeRun
 	for rows.Next() {
 		var at, dur, prog int64
-		var res string
+		var res, dir string
 		r := ProbeRun{ClientID: clientID}
-		if err := rows.Scan(&at, &dur, &r.Requested, &r.Acked, &prog, &res); err != nil {
+		if err := rows.Scan(&at, &dur, &r.Requested, &r.Acked, &prog, &res, &dir); err != nil {
 			return nil, err
 		}
 		r.StartedAt, r.Duration, r.Progress, r.Result = time.UnixMilli(at), time.Duration(dur)*time.Millisecond,
 			time.Duration(prog)*time.Millisecond, ProbeResult(res)
+		r.Direction = ProbeDirection(dir)
 		out = append(out, r)
 	}
 	return out, rows.Err()

@@ -365,8 +365,12 @@ func TestProbeCard(t *testing.T) {
 	e.p.ProbePort = 8088
 	e.st.AddProbeRun(context.Background(), store.ProbeRun{ClientID: 1, StartedAt: time.Now(), Duration: 21 * time.Second,
 		Requested: 50 << 20, Acked: 16 << 10, Progress: time.Second, Result: store.ProbeStalled})
+	e.st.AddProbeRun(context.Background(), store.ProbeRun{ClientID: 1, Direction: store.ProbeUp, StartedAt: time.Now().Add(time.Second),
+		Duration: 10 * time.Second, Requested: 20 << 20, Acked: 20 << 20, Progress: 10 * time.Second, Result: store.ProbeComplete})
 	_, b := e.get(t, "clients/1")
-	for _, want := range []string{"Проверка длинной передачи", "http://10.66.66.1:8088/", "Встала на 16.0 КБ"} {
+	for _, want := range []string{"Проверка длинной передачи", "http://10.66.66.1:8088/",
+		"Загрузка на устройство: встала на 16.0 КБ", "Отдача с устройства: дошло всё: 20.0 МБ за 10.0 с, 16.8 Мбит/с",
+		"--data-binary", "upload?mb=20"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("client page lacks %q", want)
 		}
