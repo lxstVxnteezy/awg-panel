@@ -127,8 +127,7 @@ func CheckAddresses(ctx context.Context, resolve, resolveRU Resolver, local []ne
 		return out
 	}
 	if sni == "" {
-		out = append(out, AddressCheck{Level: "ok", Text: "I-пакеты маскировки идут без SNI, как браузер, который подключается к IP-адресу. " +
-			"Свой домен с A-записью на этот сервер лучше: укажите его как адрес сервера."})
+		out = append(out, AddressCheck{Level: "warn", Text: noSNIWarning})
 		return out
 	}
 	if addrs, err := resolve(ctx, sni); err == nil && isLocal(addrs) {
@@ -141,6 +140,12 @@ func CheckAddresses(ctx context.Context, resolve, resolveRU Resolver, local []ne
 	}
 	return out
 }
+
+// noSNIWarning explains why QUIC Initials without SNI are the weak mode.
+const noSNIWarning = "I-пакеты маскировки идут без SNI. Это слабое место: браузеры почти никогда не ходят по HTTP/3 " +
+	"на голый IP-адрес — HTTP/3 включается для домена, — поэтому QUIC без SNI к адресу хостинга редок и заметен " +
+	"для анализа трафика по поведению. Заведите свой домен с A-записью на этот сервер и укажите его как адрес " +
+	"сервера (install.sh --domain поднимет на нём и сайт): I-пакеты получат этот SNI."
 
 // sameAddrs reports whether a and b hold the same addresses in any order.
 func sameAddrs(a, b []netip.Addr) bool {
