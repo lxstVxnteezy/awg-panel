@@ -45,7 +45,7 @@ func TestCheckAddresses(t *testing.T) {
 		t.Fatalf("SNI checked without I-packets: %+v", c)
 	}
 	// IP endpoint and no SNI: the I-packets go without one
-	if c := one("203.0.113.5", "", true); len(c) != 2 || c[1].Level != "ok" || !strings.Contains(c[1].Text, "без SNI") {
+	if c := one("203.0.113.5", "", true); len(c) != 2 || c[1].Level != "warn" || !strings.Contains(c[1].Text, "без SNI") || !strings.Contains(c[1].Text, "--domain") {
 		t.Fatalf("IP endpoint, no SNI: %+v", c)
 	}
 	if c := one("203.0.113.5", "yandex.ru", true); !strings.Contains(c[1].Text, "очистите поле SNI") {

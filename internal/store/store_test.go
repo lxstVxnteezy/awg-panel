@@ -322,3 +322,55 @@ func TestProbeRuns(t *testing.T) {
 		t.Fatal("runs survived the client")
 	}
 }
+
+// Runs recorded before migration 8 were all downloads: after the upgrade
+// they read as such, and new runs keep their direction.
+func TestMigrateProbeDirection(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v7.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v := 0; v < 7; v++ {
+		if _, err := db.Exec(migrations[v]); err != nil {
+			t.Fatalf("migration %d: %v", v+1, err)
+		}
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO clients(id, name, private_key, public_key, psk, address, created_at)
+		VALUES(1, 'old', 'priv', 'pub', 'psk', '10.66.66.2', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO probe_runs(client_id, started_at, duration_ms, requested, acked, progress_ms, result)
+		VALUES(1, 1000, 21000, 52428800, 16384, 400, 'stalled')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.AddProbeRun(ctx, ProbeRun{ClientID: 1, Direction: ProbeUp, StartedAt: time.UnixMilli(2000),
+		Duration: time.Second, Requested: 1 << 20, Acked: 1 << 20, Progress: time.Second, Result: ProbeComplete}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddProbeRun(ctx, ProbeRun{ClientID: 1, StartedAt: time.UnixMilli(3000), Result: ProbeAborted}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.ProbeRuns(ctx, 1, 10)
+	if err != nil || len(runs) != 3 {
+		t.Fatalf("runs: %+v %v", runs, err)
+	}
+	// newest first: unset direction, upload, the old run
+	if runs[0].Direction != ProbeDown || runs[1].Direction != ProbeUp || runs[2].Direction != ProbeDown || runs[2].Acked != 16384 {
+		t.Fatalf("directions: %q %q %q", runs[0].Direction, runs[1].Direction, runs[2].Direction)
+	}
+	if err := s.AddProbeRun(ctx, ProbeRun{ClientID: 1, Direction: "sideways", StartedAt: time.UnixMilli(4000), Result: ProbeAborted}); err == nil {
+		t.Fatal("an unknown direction was stored")
+	}
+}

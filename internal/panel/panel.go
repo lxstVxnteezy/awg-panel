@@ -248,8 +248,7 @@ func (in *SetupInput) validate() ([]Warning, error) {
 	if in.Level.HasIPackets() {
 		if strings.TrimSpace(in.SNI) == "" {
 			if in.SNI = gen.DefaultSNI(in.Endpoint); in.SNI == "" {
-				warns = append(warns, "Адрес сервера — IP, поэтому I-пакеты маскировки идут без SNI, как браузер, который подключается к IP-адресу. "+
-					"Лучше свой домен с A-записью на этот сервер: укажите его как адрес сервера или SNI.")
+				warns = append(warns, Warning("Адрес сервера — IP. "+noSNIWarning))
 			}
 		} else if in.SNI, err = gen.NormalizeSNI(in.SNI); err != nil {
 			return nil, fmt.Errorf("SNI: %w", err)

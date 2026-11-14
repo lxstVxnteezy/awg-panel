@@ -30,19 +30,28 @@ func mbps(bytes int64, d time.Duration) float64 {
 
 func secs(d time.Duration) string { return fmt.Sprintf("%.1f с", d.Seconds()) }
 
-// DescribeProbe says what a run means in one line.
+// DescribeProbe says what a run means in one line, starting with the
+// direction: the throttles seen in practice treat the two differently.
 func DescribeProbe(r store.ProbeRun) (level, text string) {
+	level, text = describeRun(r)
+	if r.Direction == store.ProbeUp {
+		return level, "Отдача с устройства: " + text
+	}
+	return level, "Загрузка на устройство: " + text
+}
+
+func describeRun(r store.ProbeRun) (level, text string) {
 	switch r.Result {
 	case store.ProbeComplete:
-		return "ok", fmt.Sprintf("Дошло всё: %s за %s, %.1f Мбит/с", kb(r.Requested), secs(r.Progress), mbps(r.Acked, r.Progress))
+		return "ok", fmt.Sprintf("дошло всё: %s за %s, %.1f Мбит/с", kb(r.Requested), secs(r.Progress), mbps(r.Acked, r.Progress))
 	case store.ProbeStalled:
 		if r.Acked == 0 {
-			return "bad", fmt.Sprintf("Не дошло ничего: подтверждений нет %s", secs(r.Duration-r.Progress))
+			return "bad", fmt.Sprintf("не дошло ничего: данных нет %s", secs(r.Duration-r.Progress))
 		}
-		return "bad", fmt.Sprintf("Встала на %s из %s через %s после начала и не продолжилась %s",
+		return "bad", fmt.Sprintf("встала на %s из %s через %s после начала и не продолжилась %s",
 			kb(r.Acked), kb(r.Requested), secs(r.Progress), secs(r.Duration-r.Progress))
 	default:
-		return "info", fmt.Sprintf("Прервана на устройстве после %s из %s (%.1f Мбит/с до этого)", kb(r.Acked), kb(r.Requested), mbps(r.Acked, r.Progress))
+		return "info", fmt.Sprintf("прервана на устройстве после %s из %s (%.1f Мбит/с до этого)", kb(r.Acked), kb(r.Requested), mbps(r.Acked, r.Progress))
 	}
 }
 

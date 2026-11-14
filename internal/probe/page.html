@@ -21,6 +21,7 @@
   .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
   .ok { color: var(--ok); } .bad { color: var(--bad); }
   #status { min-height: 24px; font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 </style>
 </head>
 <body>
@@ -29,13 +30,17 @@
   <h1>Проверка канала</h1>
   {{if .Known}}
   <p class="muted">Устройство: <b>{{.Name}}</b> · <span class="mono">{{.Address}}</span></p>
-  <p>Сервер отдаст {{.MB}} МБ через VPN и запишет, сколько дошло и где передача остановилась. Короткий ping и хендшейк этого не покажут: замедление часто начинается после первых десятков килобайт.</p>
-  <button class="btn" id="start" type="button" data-mb="{{.MB}}" hidden>Начать проверку</button>
+  <p>Загрузка: сервер отдаст {{.MB}} МБ через VPN. Отдача: устройство отправит {{.UpMB}} МБ на сервер. Сервер запишет, сколько дошло и где передача остановилась. Короткий ping и хендшейк этого не покажут: замедление часто начинается после первых десятков килобайт и бывает только в одну сторону.</p>
+  <p class="actions">
+    <button class="btn" id="start" type="button" data-mb="{{.MB}}" hidden>Проверить загрузку</button>
+    <button class="btn" id="start-up" type="button" data-mb="{{.UpMB}}" hidden>Проверить отдачу</button>
+  </p>
   <noscript><a class="btn" href="/test?mb={{.MB}}">Скачать {{.MB}} МБ</a></noscript>
   <div class="bar" aria-hidden="true"><div id="fill"></div></div>
   <p id="status" role="status"></p>
   <p class="muted">Результат появится в панели на странице этого клиента. Данные никуда не сохраняются на устройстве.
-    С компьютера можно так: <code>curl -o /dev/null http://{{.Host}}/test?mb={{.MB}}</code></p>
+    С компьютера: загрузка <code>curl -o /dev/null http://{{.Host}}/test?mb={{.MB}}</code>,
+    отдача <code>head -c {{.UpMB}}M /dev/urandom | curl --data-binary @- http://{{.Host}}/upload?mb={{.UpMB}}</code></p>
   {{else}}
   <p class="bad">Этот адрес не принадлежит включённому клиенту VPN.</p>
   <p class="muted">Откройте страницу на устройстве, подключённом к VPN этого сервера.</p>
