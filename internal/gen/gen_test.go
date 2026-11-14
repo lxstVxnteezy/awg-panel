@@ -224,7 +224,7 @@ func TestServerConfigNAT(t *testing.T) {
 func TestServerConfigProbePort(t *testing.T) {
 	obf, _ := NewObfuscation(Level31)
 	sv := Server{PrivateKey: NewKeyPair().Private, Address: netip.MustParsePrefix("10.66.66.1/24"), ListenPort: 443, MTU: 1280, Obf: obf}
-	if conf := ServerConfig(sv, nil); strings.Contains(conf, "INPUT") {
+	if conf := ServerConfig(sv, nil); strings.Contains(conf, "-p tcp") {
 		t.Error("probe rule without a probe port")
 	}
 	sv.ProbePort = 8088
@@ -276,6 +276,23 @@ func TestLegacyLevels(t *testing.T) {
 		}
 		if want && !strings.Contains(l.Describe(), "Уязвим") {
 			t.Errorf("%s: description does not warn: %q", l, l.Describe())
+		}
+	}
+}
+
+// The VPN port is accepted ahead of ufw while the interface is up and the
+// rule goes away with it.
+func TestServerConfigOpensVPNPort(t *testing.T) {
+	conf := ServerConfig(Server{
+		PrivateKey: "k", Address: netip.MustParsePrefix("10.66.66.1/24"), ListenPort: 51443, MTU: 1280,
+		Obf: Obfuscation{Level: Level31},
+	}, nil)
+	for _, want := range []string{
+		"iptables -I INPUT -p udp --dport 51443 -j ACCEPT",
+		"iptables -D INPUT -p udp --dport 51443 -j ACCEPT",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("server config lacks %q:\n%s", want, conf)
 		}
 	}
 }

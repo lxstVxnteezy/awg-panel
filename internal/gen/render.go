@@ -109,6 +109,10 @@ func ServerConfig(s Server, peers []Peer) string {
 		if s.ProbePort > 0 {
 			rules += fmt.Sprintf("; iptables %s INPUT -i %%i -p tcp --dport %d -j ACCEPT", op, s.ProbePort)
 		}
+		// The VPN port itself, ahead of ufw's chains: an active ufw drops
+		// it otherwise. Goes away with the interface, so a port change
+		// does not leave the old one open.
+		rules += fmt.Sprintf("; iptables %s INPUT -p udp --dport %d -j ACCEPT", op, s.ListenPort)
 		return rules
 	}
 	fmt.Fprintf(&w, "PostUp = sysctl -w net.ipv4.ip_forward=1; %s\n", nat("-I"))

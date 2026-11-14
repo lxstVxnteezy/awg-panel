@@ -339,7 +339,6 @@ open_firewall() {
 			ufw allow 443/tcp >/dev/null
 			warn "ufw: opened 80/tcp and 443/tcp for the site"
 		fi
-		warn "ufw: open the VPN UDP port too once you choose it: ufw allow <port>/udp"
 	fi
 }
 
@@ -527,7 +526,6 @@ if [ "$INSTALL_PANEL" = 1 ]; then
 	if [ -n "$RESTORE" ]; then
 		echo
 		echo "Restored from $RESTORE: same server and client keys. Next:"
-		echo "  - open the VPN UDP port if a firewall is on (ufw allow <port>/udp)"
 		echo "  - point the server's domain (A record) to ${IP:-this server}; clients reconnect by themselves"
 		echo "  - with an IP address as the endpoint, change it on the Сервер page and re-send the configs"
 		echo "  - turn the old server off: two servers with the same keys get in each other's way"
