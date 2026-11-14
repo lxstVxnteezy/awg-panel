@@ -55,6 +55,7 @@
   </div>
 
   {{if .Rows}}
+  {{if .Enabled}}<p class="muted"><a href="{{base}}clients/configs.zip" download>{{icon "download"}}Все конфиги архивом</a> <span class="small">(включённые клиенты, с закрытыми ключами)</span></p>{{end}}
   <label class="search" hidden>
     <span class="visually-hidden">Поиск по имени или IP</span>
     {{icon "search"}}

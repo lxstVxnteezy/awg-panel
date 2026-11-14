@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+b+"setup", s.auth(s.setupPage))
 	mux.HandleFunc("POST "+b+"setup", s.auth(s.setup))
 	mux.HandleFunc("POST "+b+"clients", s.auth(s.addClient))
+	mux.HandleFunc("GET "+b+"clients/configs.zip", s.auth(s.configsZip))
 	mux.HandleFunc("GET "+b+"clients/{id}", s.auth(s.clientPage))
 	mux.HandleFunc("GET "+b+"clients/{id}/config", s.auth(s.clientConfig))
 	mux.HandleFunc("GET "+b+"clients/{id}/qr.png", s.auth(s.clientQR))
@@ -724,6 +725,7 @@ type clientsPageData struct {
 	Traffic panel.TrafficView
 	Top     []panel.TopClient
 	Online  int // clients working right now
+	Enabled int // clients whose configs go into the archive
 	Server  store.Server
 	Rows    []panel.ClientRow
 	HasDiag bool // the core reports activity separately from handshakes
@@ -754,6 +756,9 @@ func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
 		Health: s.p.ServerHealth(r.Context()),
 	}
 	for _, row := range rows {
+		if row.Client.Enabled {
+			d.Enabled++
+		}
 		if row.Stage.Level == "ok" && row.Client.Enabled {
 			d.Online++
 		}
