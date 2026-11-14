@@ -586,6 +586,15 @@ func (p *Panel) renderClientConfig(ctx context.Context, c store.Client) (store.C
 		return c, "", err
 	}
 	ipk := c.IPackets
+	obf := sv.Obf
+	if c.PortRotation == "" && sv.Obf.Level.HasIPackets() {
+		// The I-packets are a QUIC Initial. A browser is silent between
+		// its Initial and the server's answer, and official apps send junk
+		// right after the Initial: a burst no browser shows. The fork holds
+		// its junk until the answer; official apps get none. Junk is
+		// client-only, the server does not need the same Jc.
+		obf.Jc = 0
+	}
 	if c.PortRotation != "" && sv.Obf.Level.HasIPackets() {
 		// the fork builds a new QUIC Initial before every handshake instead
 		// of resending the same bytes (and the config fits a QR code);
@@ -595,7 +604,7 @@ func (p *Panel) renderClientConfig(ctx context.Context, c store.Client) (store.C
 	return c, gen.ClientConfig(gen.Client{
 		PrivateKey: c.Keys.Private, PSK: c.PSK, Address: c.Address, DNS: sv.DNS, MTU: sv.MTU,
 		IPackets: ipk, ServerPublicKey: sv.Keys.Public, Endpoint: gen.HostPort(sv.Endpoint, sv.ListenPort),
-		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, DirectDomains: forkOnly(c, c.DirectDomains), Obf: sv.Obf,
+		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, DirectDomains: forkOnly(c, c.DirectDomains), Obf: obf,
 	}), nil
 }
 

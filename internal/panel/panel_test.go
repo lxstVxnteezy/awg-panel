@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -530,5 +531,36 @@ func TestDisableCookiesOnlyOn31(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no cookie warning on 3.1")
+	}
+}
+
+// Official apps send junk right after the QUIC Initial, which a browser
+// never does: their configs get Jc = 0. Fork clients hold the junk until
+// the server answers and keep it.
+func TestJunkOnlyForForkClients(t *testing.T) {
+	p, _ := newPanel(t)
+	ctx := context.Background()
+	if _, err := p.Setup(ctx, setupInput()); err != nil {
+		t.Fatal(err)
+	}
+	sv, err := p.Store.Server(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sv.Obf.Jc == 0 {
+		t.Fatal("the server has no junk to begin with")
+	}
+	id, err := p.AddClient(ctx, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, conf, _ := p.ClientConfig(ctx, id); !strings.Contains(conf, "Jc = 0\n") {
+		t.Fatalf("official client config has junk:\n%s", conf)
+	}
+	if err := p.SetClientPortRotation(ctx, id, "120-300"); err != nil {
+		t.Fatal(err)
+	}
+	if _, conf, _ := p.ClientConfig(ctx, id); !strings.Contains(conf, fmt.Sprintf("Jc = %d\n", sv.Obf.Jc)) {
+		t.Fatalf("fork client config lost its junk:\n%s", conf)
 	}
 }

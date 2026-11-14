@@ -45,9 +45,12 @@ type PeerDiag struct {
 
 // Diag is a snapshot of the core's counters.
 type Diag struct {
-	At      time.Time
-	Sources []SourceStat
-	Peers   map[string]PeerDiag // by base64 public key
+	At time.Time
+	// Fallback is where the core relays datagrams that are not AWG
+	// (AWG_FALLBACK, the cover site's HTTP/3); "" = none
+	Fallback string
+	Sources  []SourceStat
+	Peers    map[string]PeerDiag // by base64 public key
 }
 
 // SocketDir is where userspace cores create their UAPI sockets.
@@ -119,6 +122,10 @@ func ParseUAPI(r *bufio.Reader) (*Diag, error) {
 			}
 			cur, p = base64.StdEncoding.EncodeToString(raw), PeerDiag{}
 			hsSec, hsNsec = 0, 0
+		case "fallback":
+			if cur == "" {
+				d.Fallback = val
+			}
 		case "diag_version":
 			sawDiag = true
 		case "diag_source":

@@ -597,6 +597,9 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Health = s.p.ServerHealth(r.Context())
 	d.Address = s.p.CheckServerAddresses(r.Context())
+	if fb := s.p.CheckFallback(r.Context()); fb != nil {
+		d.Address = append(d.Address, *fb)
+	}
 	_, ipErr := netip.ParseAddr(sv.Endpoint)
 	d.EndpointIsIP = ipErr == nil
 	s.render(w, r, "server", "Сервер", true, d)
