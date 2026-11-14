@@ -119,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+b+"setup", s.auth(s.setupPage))
 	mux.HandleFunc("POST "+b+"setup", s.auth(s.setup))
 	mux.HandleFunc("POST "+b+"clients", s.auth(s.addClient))
+	mux.HandleFunc("GET "+b+"clients/configs.zip", s.auth(s.configsZip))
 	mux.HandleFunc("GET "+b+"clients/{id}", s.auth(s.clientPage))
 	mux.HandleFunc("GET "+b+"clients/{id}/config", s.auth(s.clientConfig))
 	mux.HandleFunc("GET "+b+"clients/{id}/qr.png", s.auth(s.clientQR))
@@ -696,6 +697,7 @@ type clientsPageData struct {
 	Server  store.Server
 	Rows    []panel.ClientRow
 	HasDiag bool // the core reports activity separately from handshakes
+	Totals  totals
 	Up      bool
 	Core    string
 	Tools   string
@@ -719,7 +721,7 @@ func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
 	sv.Interface = s.p.InterfaceName(sv) // shown on the page
 	info := s.p.Core.Detect(r.Context())
 	s.render(w, r, "clients", "Клиенты", true, clientsPageData{
-		Server: sv, Rows: rows, HasDiag: hasDiag, Up: s.p.Core.IsUp(r.Context()), Core: info.Kind(), Tools: info.Tools,
+		Server: sv, Rows: rows, HasDiag: hasDiag, Totals: clientTotals(rows, time.Now()), Up: s.p.Core.IsUp(r.Context()), Core: info.Kind(), Tools: info.Tools,
 		Health: s.p.ServerHealth(r.Context()),
 	})
 }

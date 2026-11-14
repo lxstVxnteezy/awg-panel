@@ -33,6 +33,10 @@
   </div>
 
   {{if .Rows}}
+  <p class="totals muted">
+    Онлайн <b>{{.Totals.Online}}</b> из {{.Totals.Enabled}} · получено <b>{{bytes .Totals.Rx}}</b> · отправлено <b>{{bytes .Totals.Tx}}</b>
+    {{if .Totals.Enabled}}· <a href="{{base}}clients/configs.zip" download>{{icon "download"}}Все конфиги архивом</a>{{end}}
+  </p>
   <label class="search" hidden>
     <span class="visually-hidden">Поиск по имени или IP</span>
     {{icon "search"}}
