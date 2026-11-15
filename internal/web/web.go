@@ -502,6 +502,8 @@ type serverPageData struct {
 	Address      []panel.AddressCheck
 	EndpointIsIP bool
 	Fallback     panel.Fallback
+	Neighbours   []panel.Neighbour
+	NeighbourSum []panel.AddressCheck
 }
 
 func (s *Server) coreData(ctx context.Context, d *serverPageData) {
@@ -601,6 +603,7 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 	_, ipErr := netip.ParseAddr(sv.Endpoint)
 	d.EndpointIsIP = ipErr == nil
 	d.Fallback = s.p.FallbackStatus(r.Context())
+	d.Neighbours, d.NeighbourSum = s.p.Neighbours(r.Context())
 	s.render(w, r, "server", "Сервер", true, d)
 }
 

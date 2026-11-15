@@ -39,6 +39,13 @@ if [ "$CORE" = go-fork ] && [ -d "$FORK_SRC" ]; then
 	(cd "$FORK_SRC" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$WIN_WORK/amneziawg-go" .)
 	CORE_ARGS=(--core-binary /mnt/e2e/amneziawg-go)
 fi
+# the official core, the version the panel's tests pin, built here: the
+# containers then need no Go toolchain download
+echo "== building the official core"
+(cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$WIN_WORK/amneziawg-go-official" github.com/amnezia-vpn/amneziawg-go/v3)
+if [ "$CORE" = go ]; then
+	CORE_ARGS=(--core-binary /mnt/e2e/amneziawg-go-official)
+fi
 
 docker network create "$NET" >/dev/null
 run() { # name
@@ -84,7 +91,7 @@ grep -q '^I1 = <b 0x' "$WORK/client.conf" || { echo "client config has no I-pack
 docker exec "$SRV" awg show awg0 peers | grep -q . || { echo "client not added to the running interface"; exit 1; }
 
 echo "== installing client core"
-docker exec "$CLI" bash /mnt/e2e/install.sh --core go --no-panel >/dev/null
+docker exec "$CLI" bash /mnt/e2e/install.sh --core go --core-binary /mnt/e2e/amneziawg-go-official --no-panel >/dev/null
 docker exec "$CLI" apt-get install -y -qq iputils-ping >/dev/null
 
 echo "== connecting"

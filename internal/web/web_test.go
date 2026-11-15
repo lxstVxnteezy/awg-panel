@@ -629,3 +629,31 @@ func TestFallbackCard(t *testing.T) {
 		t.Fatal("the switch is not in the journal")
 	}
 }
+
+type listenFakeHost struct {
+	fakeHost
+	ls []host.Listener
+}
+
+func (h *listenFakeHost) Listeners() ([]host.Listener, error) { return h.ls, nil }
+
+func TestNeighboursCard(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	if _, b := e.get(t, "server"); strings.Contains(b, "Что ещё слушает") {
+		t.Fatal("neighbours card without access to the host")
+	}
+	e.p.Host = &listenFakeHost{ls: []host.Listener{
+		{Proto: "udp", Addr: netip.MustParseAddrPort("0.0.0.0:443"), Process: "amneziawg-go"},
+		{Proto: "udp", Addr: netip.MustParseAddrPort("0.0.0.0:51820"), Kernel: true},
+		{Proto: "tcp", Addr: netip.MustParseAddrPort("203.0.113.5:8443"), Process: "xray"},
+	}}
+	_, b := e.get(t, "server")
+	for _, want := range []string{"Что ещё слушает на этом IP", "AmneziaWG — этот сервер", "51820/udp", "ядро", "Xray / V2Ray / sing-box", "203.0.113.5", "бан за соседа отключит и AWG"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("server page lacks %q", want)
+		}
+	}
+}
