@@ -100,12 +100,16 @@ func ServerConfig(s Server, peers []Peer) string {
 		wan = "$(ip -4 route show default | awk '{print $5; exit}')"
 	}
 	// -I, not -A: with ufw/Docker the FORWARD policy is DROP and appended
-	// rules may never be reached. %i is the interface name.
+	// rules may never be reached. %i is the interface name. The VPN port
+	// is let in the same way: with ufw active its INPUT policy drops it,
+	// and a rule that lives with the interface follows a port change and
+	// leaves nothing behind, unlike a "ufw allow".
 	nat := func(op string) string {
-		rules := fmt.Sprintf("iptables %[1]s FORWARD -i %%i -j ACCEPT; "+
+		rules := fmt.Sprintf("iptables %[1]s INPUT -p udp --dport %[4]d -j ACCEPT; "+
+			"iptables %[1]s FORWARD -i %%i -j ACCEPT; "+
 			"iptables %[1]s FORWARD -o %%i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; "+
 			"iptables -t nat %[1]s POSTROUTING -s %[2]s -o %[3]s -j MASQUERADE",
-			op, subnet, wan)
+			op, subnet, wan, s.ListenPort)
 		if s.ProbePort > 0 {
 			rules += fmt.Sprintf("; iptables %s INPUT -i %%i -p tcp --dport %d -j ACCEPT", op, s.ProbePort)
 		}

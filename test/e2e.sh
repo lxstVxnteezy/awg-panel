@@ -45,6 +45,12 @@ run() { # name
 	docker run -d --name "$1" --hostname "$1" --network "$NET" \
 		--cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
 		-v "$WIN_WORK:/mnt/e2e:ro" "$IMAGE" sleep infinity >/dev/null
+	# behind a TLS-inspecting proxy: E2E_CA=<ca.crt> is trusted in the
+	# containers (ca-certificates, installed by install.sh, picks it up)
+	if [ -n "${E2E_CA:-}" ]; then
+		docker exec "$1" mkdir -p /usr/local/share/ca-certificates
+		docker cp "$E2E_CA" "$1:/usr/local/share/ca-certificates/e2e-proxy.crt" >/dev/null
+	fi
 }
 run "$SRV"
 run "$CLI"

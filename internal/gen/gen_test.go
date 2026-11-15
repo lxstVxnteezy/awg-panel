@@ -234,7 +234,8 @@ func TestNoJunkAfterQUICInitials(t *testing.T) {
 
 func TestServerConfigNAT(t *testing.T) {
 	srv, _, _, _ := pair(t, Level31)
-	for _, want := range []string{"MTU = 1280", "-m conntrack --ctstate RELATED,ESTABLISHED", "ip -4 route show default", "-s 10.66.66.0/24"} {
+	for _, want := range []string{"MTU = 1280", "-m conntrack --ctstate RELATED,ESTABLISHED", "ip -4 route show default", "-s 10.66.66.0/24",
+		"PostUp = sysctl -w net.ipv4.ip_forward=1; iptables -I INPUT -p udp --dport 443 -j ACCEPT;", "PostDown = iptables -D INPUT -p udp --dport 443 -j ACCEPT;"} {
 		if !strings.Contains(srv, want) {
 			t.Errorf("server config lacks %q", want)
 		}
@@ -247,7 +248,7 @@ func TestServerConfigNAT(t *testing.T) {
 func TestServerConfigProbePort(t *testing.T) {
 	obf, _ := NewObfuscation(Level31)
 	sv := Server{PrivateKey: NewKeyPair().Private, Address: netip.MustParsePrefix("10.66.66.1/24"), ListenPort: 443, MTU: 1280, Obf: obf}
-	if conf := ServerConfig(sv, nil); strings.Contains(conf, "INPUT") {
+	if conf := ServerConfig(sv, nil); strings.Contains(conf, "--dport 8088") || strings.Contains(conf, "-p tcp") {
 		t.Error("probe rule without a probe port")
 	}
 	sv.ProbePort = 8088
