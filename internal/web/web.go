@@ -795,8 +795,9 @@ type clientPageData struct {
 	SubLinkLocal    bool   // SubLink points at loopback (SSH tunnel): useless on a phone
 	Diag            panel.ClientDiag
 	Probe           panel.ProbeView
-	DirectRU        bool   // DirectDomains has the Russian preset
-	DirectExtra     string // the rest of DirectDomains
+	SplitMode       string // panel.SplitAll, SplitDirect, SplitTunnel
+	SplitPreset     bool   // the mode's ready list is included
+	SplitExtra      string // the admin's own domains
 	Traffic         panel.TrafficView
 	Stages          []store.StageChange // newest first
 }
@@ -838,17 +839,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	var extra []string
-	for _, x := range strings.Split(c.DirectDomains, ",") {
-		x = strings.TrimSpace(x)
-		switch {
-		case x == panel.PresetRU:
-			d.DirectRU = true
-		case x != "":
-			extra = append(extra, x)
-		}
-	}
-	d.DirectExtra = strings.Join(extra, ", ")
+	d.SplitMode, d.SplitPreset, d.SplitExtra = panel.SplitOf(c)
 	if !d.QR {
 		d.QRError = fmt.Sprintf("Конфиг (%s) больше, чем помещается в QR-код (около %s): его увеличивают I-пакеты маскировки. Используйте файл или ссылку.",
 			humanBytes(int64(len(conf))), humanBytes(maxQRBytes))
@@ -964,12 +955,15 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 		if err == nil && rang != "" {
 			s.recordAdminAction(r, adminID(r), action, id, true)
 			action = "Изменение раздельного туннелирования клиента"
-			direct := strings.TrimSpace(r.PostFormValue("direct_extra"))
-			if r.PostFormValue("direct_ru") == "on" {
-				direct = panel.PresetRU + ", " + direct
-			}
-			if err = s.p.SetClientDirectDomains(ctx, id, direct); err == nil && direct != "" {
-				msg += " Сайты из списка «напрямую» пойдут мимо туннеля."
+			mode := r.PostFormValue("split")
+			err = s.p.SetClientSplit(ctx, id, mode, r.PostFormValue("split_preset") == "on", r.PostFormValue("split_extra"))
+			if err == nil {
+				switch mode {
+				case panel.SplitDirect:
+					msg += " Сайты из списка пойдут мимо туннеля."
+				case panel.SplitTunnel:
+					msg += " В туннель пойдут только сайты из списка, остальное — напрямую."
+				}
 			}
 		}
 	default:

@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS clients (
 		title     TEXT NOT NULL
 	);
 	CREATE INDEX stage_changes_client_at ON stage_changes(client_id, at);`,
+	// 10: tunnel-only split tunneling for clients on the fork
+	`ALTER TABLE clients ADD COLUMN tunnel_domains TEXT NOT NULL DEFAULT '';`,
 }
 
 func migrate(db *sql.DB) error {
@@ -417,19 +419,22 @@ type Client struct {
 	PortRotation string
 	// DirectDomains bypass the tunnel on fork clients ("preset:ru, ...").
 	DirectDomains string
+	// TunnelDomains are the only sites that go into the tunnel on fork
+	// clients ("preset:blocked, ..."); exclusive with DirectDomains.
+	TunnelDomains string
 	// SubToken is the secret of the client's subscription link; "" = no link.
 	SubToken string
 }
 
 const clientCols = `id, name, private_key, public_key, psk, address, ipackets, enabled, created_at,
-	rx_total, tx_total, last_handshake, endpoint, port_rotation, sub_token, direct_domains`
+	rx_total, tx_total, last_handshake, endpoint, port_rotation, sub_token, direct_domains, tunnel_domains`
 
 func scanClient(row interface{ Scan(...any) error }) (Client, error) {
 	var c Client
 	var addr, ipk string
 	var created, hs int64
 	err := row.Scan(&c.ID, &c.Name, &c.Keys.Private, &c.Keys.Public, &c.PSK, &addr, &ipk, &c.Enabled,
-		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation, &c.SubToken, &c.DirectDomains)
+		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation, &c.SubToken, &c.DirectDomains, &c.TunnelDomains)
 	if err != nil {
 		return c, err
 	}
@@ -559,6 +564,12 @@ func (s *Store) SubPath(ctx context.Context) (string, error) {
 
 func (s *Store) SetClientDirectDomains(ctx context.Context, id int64, domains string) error {
 	return s.exec1(ctx, `UPDATE clients SET direct_domains = ? WHERE id = ?`, domains, id)
+}
+
+// SetClientSplit sets both lists of split tunneling at once (one of them
+// is empty).
+func (s *Store) SetClientSplit(ctx context.Context, id int64, direct, tunnel string) error {
+	return s.exec1(ctx, `UPDATE clients SET direct_domains = ?, tunnel_domains = ? WHERE id = ?`, direct, tunnel, id)
 }
 
 func (s *Store) SetClientPortRotation(ctx context.Context, id int64, rang string) error {

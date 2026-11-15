@@ -46,6 +46,9 @@ type Client struct {
 	// DirectDomains (fork only) go past the tunnel: the fork answers
 	// their DNS directly and connects to them outside the tunnel.
 	DirectDomains string
+	// TunnelDomains (fork only) are the only sites that go into the
+	// tunnel; the rest bypasses the VPN. Needs DNS.
+	TunnelDomains string
 	Obf           Obfuscation
 }
 
@@ -142,6 +145,9 @@ func ClientConfig(c Client) string {
 	}
 	if c.DirectDomains != "" {
 		fmt.Fprintf(&w, "DirectDomains = %s\n", c.DirectDomains)
+	}
+	if c.TunnelDomains != "" {
+		fmt.Fprintf(&w, "TunnelDomains = %s\n", c.TunnelDomains)
 	}
 	w.WriteString("\n[Peer]\n")
 	fmt.Fprintf(&w, "PublicKey = %s\n", c.ServerPublicKey)

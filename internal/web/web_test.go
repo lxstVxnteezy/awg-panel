@@ -338,15 +338,44 @@ func TestReissueAndForkClient(t *testing.T) {
 	if !strings.Contains(b, "от 10 секунд") {
 		t.Fatalf("too short interval: %s", firstMsg(b))
 	}
-	b = body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {"120-300"}, "direct_ru": {"on"}, "direct_extra": {"Example.org"}}))
+	fork := func(split, preset, extra string) string {
+		return body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {"120-300"},
+			"split": {split}, "split_preset": {preset}, "split_extra": {extra}}))
+	}
+	b = fork("direct", "on", "Example.org")
 	if !strings.Contains(b, "мимо туннеля") {
 		t.Fatalf("direct sites: %s", firstMsg(b))
 	}
-	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "DirectDomains = preset:ru, example.org") {
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "DirectDomains = preset:ru, example.org") || strings.Contains(conf, "TunnelDomains") {
 		t.Fatal("direct sites not in the config")
 	}
-	if _, page := e.get(t, "clients/1"); !strings.Contains(page, `name="direct_ru" checked`) || !strings.Contains(page, `value="example.org"`) {
+	if _, page := e.get(t, "clients/1"); !strings.Contains(page, `value="direct" checked`) || !strings.Contains(page, `name="split_preset" checked`) || !strings.Contains(page, `value="example.org"`) {
 		t.Fatal("client page does not show the direct sites")
+	}
+	// only the blocked sites into the tunnel: needs DNS on the server, and
+	// the other list goes
+	if b := fork("tunnel", "on", ""); !strings.Contains(b, "должен быть указан DNS") {
+		t.Fatalf("tunnel-only without DNS: %s", firstMsg(b))
+	}
+	sv, _ := e.st.Server(context.Background())
+	sv.DNS = "1.1.1.1"
+	e.st.SaveServer(context.Background(), sv)
+	b = fork("tunnel", "on", "")
+	if !strings.Contains(b, "В туннель пойдут только сайты из списка") {
+		t.Fatalf("tunnel-only: %s", firstMsg(b))
+	}
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "TunnelDomains = preset:blocked") || strings.Contains(conf, "DirectDomains") {
+		t.Fatal("tunnel-only not in the config")
+	}
+	if _, page := e.get(t, "clients/1"); !strings.Contains(page, `value="tunnel" checked`) {
+		t.Fatal("client page does not show tunnel-only")
+	}
+	if b := fork("tunnel", "", ""); !strings.Contains(b, "укажите сайты") {
+		t.Fatalf("empty tunnel list accepted: %s", firstMsg(b))
+	}
+	fork("all", "on", "ignored.example")
+	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "Domains =") {
+		t.Fatal("\"everything through the tunnel\" left a list")
 	}
 	body(e.post(t, "clients/1/port-rotation", url.Values{}))
 	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "PortRotation") || strings.Contains(conf, "DirectDomains") {
