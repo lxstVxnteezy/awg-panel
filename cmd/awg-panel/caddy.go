@@ -13,12 +13,14 @@ import (
 	"text/template"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/gen"
+	"github.com/lxstVxnteezy/awg-panel/internal/panel"
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
 )
 
 // fallbackH3 is where the cover site answers HTTP/3 for the fork's
 // fallback (AWG_FALLBACK): loopback only, reachable through the AWG port.
-const fallbackH3 = "127.0.0.1:8443"
+// The panel's fallback switch points the core at the same address.
+const fallbackH3 = panel.FallbackH3
 
 // caddyOptions describe the cover site in front of the server.
 type caddyOptions struct {

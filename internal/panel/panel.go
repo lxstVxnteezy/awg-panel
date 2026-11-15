@@ -58,7 +58,9 @@ type Panel struct {
 	// the pages show and what a new server is saved with; "" = whatever
 	// the database says.
 	Interface string
-	mu        sync.Mutex // serializes config changes
+	// Probe checks that something answers QUIC; nil = a real UDP probe.
+	Probe Prober
+	mu    sync.Mutex // serializes config changes
 }
 
 // InterfaceName is the name of the interface the panel really drives: the

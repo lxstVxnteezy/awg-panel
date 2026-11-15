@@ -580,3 +580,52 @@ func extractLink(t *testing.T, page string) string {
 	rest := page[i+len(open):]
 	return strings.TrimSpace(rest[:strings.Index(rest, "<")])
 }
+
+// webForkCore is the fork under systemd, with a fallback switch.
+type webForkCore struct {
+	*fakeCore
+	fallback string
+}
+
+func (c *webForkCore) Detect(context.Context) awg.CoreInfo {
+	return awg.CoreInfo{Userspace: "amneziawg-go 0.0.20250522 (lxstVxnteezy fork)", Fork: true, Systemd: true}
+}
+func (c *webForkCore) Diag(context.Context) (*awg.Diag, error) {
+	return &awg.Diag{Peers: map[string]awg.PeerDiag{}, Fallback: c.fallback}, nil
+}
+func (c *webForkCore) SavedFallback() string { return c.fallback }
+func (c *webForkCore) SetFallback(_ context.Context, target string) error {
+	c.fallback = target
+	return nil
+}
+
+func TestFallbackCard(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	if _, b := e.get(t, "server"); !strings.Contains(b, "Ядро без fallback") || strings.Contains(b, "Включить fallback") {
+		t.Fatal("official core: no warning, or a switch it cannot use")
+	}
+
+	core := &webForkCore{fakeCore: e.core}
+	e.p.Core = core
+	e.p.Probe = func(_ context.Context, addr string, _ [][]byte) (bool, error) { return addr == "127.0.0.1:443", nil }
+	if _, b := e.get(t, "server"); !strings.Contains(b, "Маскировка под QUIC без fallback") || !strings.Contains(b, "Включить fallback") {
+		t.Fatal("fork without fallback: no warning or no switch")
+	}
+	b := body(e.post(t, "server/fallback-on", nil))
+	if core.fallback != panel.FallbackH3 || !strings.Contains(b, "Fallback включён") {
+		t.Fatalf("fallback-on: core %q", core.fallback)
+	}
+	if !strings.Contains(b, "отвечает на QUIC как сайт") || !strings.Contains(b, "Выключить fallback") {
+		t.Fatal("server page after fallback-on lacks the status or the switch")
+	}
+	body(e.post(t, "server/fallback-off", nil))
+	if core.fallback != "" {
+		t.Fatalf("fallback-off: core %q", core.fallback)
+	}
+	if _, b := e.get(t, "audit"); !strings.Contains(b, "Включение fallback на сайт") {
+		t.Fatal("the switch is not in the journal")
+	}
+}

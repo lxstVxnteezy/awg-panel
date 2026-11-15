@@ -501,6 +501,7 @@ type serverPageData struct {
 	Health       panel.Health
 	Address      []panel.AddressCheck
 	EndpointIsIP bool
+	Fallback     panel.Fallback
 }
 
 func (s *Server) coreData(ctx context.Context, d *serverPageData) {
@@ -599,6 +600,7 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 	d.Address = s.p.CheckServerAddresses(r.Context())
 	_, ipErr := netip.ParseAddr(sv.Endpoint)
 	d.EndpointIsIP = ipErr == nil
+	d.Fallback = s.p.FallbackStatus(r.Context())
 	s.render(w, r, "server", "Сервер", true, d)
 }
 
@@ -631,6 +633,12 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 	case "restart":
 		action = "Перезапуск интерфейса"
 		err, ok = s.p.Restart(ctx), "Интерфейс перезапущен."
+	case "fallback-on":
+		action = "Включение fallback на сайт"
+		err, ok = s.p.SetFallback(ctx, true), "Fallback включён: всё, что приходит на порт VPN и не является AWG, уходит на сайт."
+	case "fallback-off":
+		action = "Выключение fallback на сайт"
+		err, ok = s.p.SetFallback(ctx, false), "Fallback выключен: на всё, что не AWG, порт VPN снова молчит."
 	case "regenerate":
 		action = "Обновление параметров обфускации"
 		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."

@@ -48,6 +48,9 @@ type Diag struct {
 	At      time.Time
 	Sources []SourceStat
 	Peers   map[string]PeerDiag // by base64 public key
+	// Fallback is where the core relays datagrams that are not AWG
+	// ("127.0.0.1:8443"), "" when the fallback is off.
+	Fallback string
 }
 
 // SocketDir is where userspace cores create their UAPI sockets.
@@ -119,6 +122,10 @@ func ParseUAPI(r *bufio.Reader) (*Diag, error) {
 			}
 			cur, p = base64.StdEncoding.EncodeToString(raw), PeerDiag{}
 			hsSec, hsNsec = 0, 0
+		case "fallback":
+			if cur == "" {
+				d.Fallback = val
+			}
 		case "diag_version":
 			sawDiag = true
 		case "diag_source":
@@ -130,6 +137,10 @@ func ParseUAPI(r *bufio.Reader) (*Diag, error) {
 			ip, err := netip.ParseAddr(f[0])
 			if err != nil {
 				return nil, err
+			}
+			if ip.IsLoopback() {
+				// the panel's own check of the fallback, not a client or a probe
+				continue
 			}
 			u, _ := strconv.ParseUint(f[1], 10, 64)
 			inv, _ := strconv.ParseUint(f[2], 10, 64)

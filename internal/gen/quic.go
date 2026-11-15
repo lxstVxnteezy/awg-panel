@@ -292,6 +292,10 @@ func cryptoFrame(offset int, data []byte) []byte {
 
 const cryptoFrameOverhead = 1 + 2 + 2
 
+// ProbeInitials is a QUIC Initial flight for checking that something
+// answers HTTP/3 (the fallback site behind the VPN port).
+func ProbeInitials(sni string) ([][]byte, error) { return quicInitials(sni) }
+
 // quicInitials returns the client Initial datagrams of one connection
 // attempt. The ClientHello with a post-quantum key share does not fit in one
 // datagram, so like Chrome it is split across consecutive Initial packets,

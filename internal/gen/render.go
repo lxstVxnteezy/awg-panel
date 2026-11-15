@@ -50,7 +50,7 @@ type Client struct {
 }
 
 func (o Obfuscation) interfaceLines(w *strings.Builder, ipackets []string, disableCookies bool) {
-	fmt.Fprintf(w, "Jc = %d\nJmin = %d\nJmax = %d\n", o.Jc, o.Jmin, o.Jmax)
+	fmt.Fprintf(w, "Jc = %d\nJmin = %d\nJmax = %d\n", o.JunkCount(), o.Jmin, o.Jmax)
 	fmt.Fprintf(w, "S1 = %d\nS2 = %d\n", o.S1, o.S2)
 	if o.Level.HasS3S4() {
 		fmt.Fprintf(w, "S3 = %d\nS4 = %d\n", o.S3, o.S4)

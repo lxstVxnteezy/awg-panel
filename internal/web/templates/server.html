@@ -26,6 +26,25 @@
   {{template "serverfields" .}}
 </section>
 
+{{with .Fallback}}{{if .Checks}}
+<section class="card" id="fallback">
+  <h2>Ответ зондам</h2>
+  <p class="muted">Цензор может сам отправить QUIC Initial на порт VPN. Настоящий сайт с HTTP/3 ответит, молчащий порт выдаёт, что это не сайт. С fallback ядро-форк отправляет всё, что не AWG, на сайт-заглушку на этом же сервере ({{.Port}}/UDP → HTTP/3 сайта), клиентам это не мешает.</p>
+  <ul class="checks">{{range .Checks}}<li class="state-{{.Level}}"><span class="dot"></span><span>{{.Text}}</span></li>{{end}}</ul>
+  {{if .CanToggle}}
+  <div class="actions">
+    {{if or .Running .Saved}}
+      <form method="post" action="{{base}}server/fallback-off" class="inline" data-confirm="Порт VPN снова будет молчать на всё, что не AWG. Клиенты не отключатся."><button class="secondary">Выключить fallback</button></form>
+    {{else}}
+      <form method="post" action="{{base}}server/fallback-on" class="inline"><button>Включить fallback</button></form>
+    {{end}}
+  </div>
+  {{else if .Fork}}
+  <p class="muted small">Без systemd fallback задаётся переменной <code>AWG_FALLBACK</code> в <code>/etc/default/awg-panel</code> (её пишет <code>install.sh --domain</code>).</p>
+  {{end}}
+</section>
+{{end}}{{end}}
+
 <section class="card" id="move">
   <h2>Если IP заблокировали</h2>
   <p class="muted">Признак — на главной: «Все клиенты пропали одновременно». Сначала проверьте подключение из другой сети: блокировка бывает только у части операторов.</p>

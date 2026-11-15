@@ -209,6 +209,29 @@ func TestLevelsEmitOnlyTheirKeys(t *testing.T) {
 	}
 }
 
+// Junk only where nothing else hides the handshake: with I-packets the
+// flow begins with a QUIC Initial, and a burst of random datagrams after
+// it is a tell. A stored Jc from an older panel is rendered as 0 too.
+func TestNoJunkAfterQUICInitials(t *testing.T) {
+	for _, level := range Levels {
+		srv, cli, _, _ := pair(t, level)
+		want := "Jc = 0\n"
+		if !level.HasIPackets() {
+			if strings.Contains(cli, want) {
+				t.Errorf("%s: no I-packets and no junk either", level)
+			}
+			continue
+		}
+		if !strings.Contains(cli, want) || !strings.Contains(srv, want) {
+			t.Errorf("%s: junk next to QUIC I-packets", level)
+		}
+	}
+	old := Obfuscation{Level: Level31, Jc: 5}
+	if old.JunkCount() != 0 {
+		t.Error("a stored Jc from an older database is rendered")
+	}
+}
+
 func TestServerConfigNAT(t *testing.T) {
 	srv, _, _, _ := pair(t, Level31)
 	for _, want := range []string{"MTU = 1280", "-m conntrack --ctstate RELATED,ESTABLISHED", "ip -4 route show default", "-s 10.66.66.0/24"} {
