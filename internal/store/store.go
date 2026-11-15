@@ -114,6 +114,24 @@ CREATE TABLE IF NOT EXISTS clients (
 	);`,
 	// 8: long transfer tests in both directions
 	`ALTER TABLE probe_runs ADD COLUMN direction TEXT NOT NULL DEFAULT 'down';`,
+	// 9: traffic per client and hour; the history of connection stages
+	`CREATE TABLE traffic_hourly (
+		client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+		hour      INTEGER NOT NULL,
+		rx        INTEGER NOT NULL DEFAULT 0,
+		tx        INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (client_id, hour)
+	);
+	CREATE INDEX traffic_hourly_hour ON traffic_hourly(hour);
+	CREATE TABLE stage_changes (
+		id        INTEGER PRIMARY KEY,
+		client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+		at        INTEGER NOT NULL,
+		code      TEXT NOT NULL,
+		level     TEXT NOT NULL,
+		title     TEXT NOT NULL
+	);
+	CREATE INDEX stage_changes_client_at ON stage_changes(client_id, at);`,
 }
 
 func migrate(db *sql.DB) error {
@@ -333,6 +351,16 @@ func (sv Server) Address() (netip.Prefix, error) {
 		return p, err
 	}
 	return netip.PrefixFrom(p.Addr().Next(), p.Bits()), nil
+}
+
+// Setting reads a JSON setting into v; ErrNotFound when it is not set.
+func (s *Store) Setting(ctx context.Context, key string, v any) error {
+	return s.getSetting(ctx, key, v)
+}
+
+// SetSetting stores v as a JSON setting.
+func (s *Store) SetSetting(ctx context.Context, key string, v any) error {
+	return s.setSetting(ctx, key, v)
 }
 
 func (s *Store) getSetting(ctx context.Context, key string, v any) error {
@@ -581,8 +609,8 @@ func (s *Store) UpdateStats(ctx context.Context, stats []PeerStat) error {
 func (s *Store) updateStats(ctx context.Context, stats []PeerStat) error {
 	tx := s.q
 	for _, st := range stats {
-		var rxLast, txLast int64
-		err := tx.QueryRowContext(ctx, `SELECT rx_last, tx_last FROM clients WHERE public_key = ?`, st.PublicKey).Scan(&rxLast, &txLast)
+		var id, rxLast, txLast int64
+		err := tx.QueryRowContext(ctx, `SELECT id, rx_last, tx_last FROM clients WHERE public_key = ?`, st.PublicKey).Scan(&id, &rxLast, &txLast)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue // not ours
 		}
@@ -603,8 +631,140 @@ func (s *Store) updateStats(ctx context.Context, stats []PeerStat) error {
 			WHERE public_key = ?`, drx, dtx, st.Rx, st.Tx, hs, st.Endpoint, st.Endpoint, st.PublicKey); err != nil {
 			return err
 		}
+		if drx > 0 || dtx > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO traffic_hourly(client_id, hour, rx, tx) VALUES(?, ?, ?, ?)
+				ON CONFLICT(client_id, hour) DO UPDATE SET rx = rx + excluded.rx, tx = tx + excluded.tx`,
+				id, s.now().Unix()/3600, drx, dtx); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, `DELETE FROM traffic_hourly WHERE hour < ?`, s.now().Add(-TrafficKeep).Unix()/3600)
+	return err
+}
+
+// nowFunc is the clock of the traffic and stage history; tests move it.
+var nowFunc = time.Now
+
+func (s *Store) now() time.Time { return nowFunc() }
+
+// TrafficKeep is how long the hourly traffic is kept.
+const TrafficKeep = 35 * 24 * time.Hour
+
+// TrafficPoint is the traffic of one hour (or one day), from the server's
+// side: Rx is what the clients sent, Tx what they received.
+type TrafficPoint struct {
+	At     time.Time
+	Rx, Tx int64
+}
+
+// Traffic returns the traffic of one client (clientID > 0) or of all of
+// them (0) since a time, per hour, oldest first; hours without traffic
+// are left out.
+func (s *Store) Traffic(ctx context.Context, clientID int64, since time.Time) ([]TrafficPoint, error) {
+	q := `SELECT hour, SUM(rx), SUM(tx) FROM traffic_hourly WHERE hour >= ? AND (? = 0 OR client_id = ?) GROUP BY hour ORDER BY hour`
+	rows, err := s.q.QueryContext(ctx, q, since.Unix()/3600, clientID, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TrafficPoint
+	for rows.Next() {
+		var h int64
+		var p TrafficPoint
+		if err := rows.Scan(&h, &p.Rx, &p.Tx); err != nil {
+			return nil, err
+		}
+		p.At = time.Unix(h*3600, 0)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// TrafficByClient sums each client's traffic since a time.
+func (s *Store) TrafficByClient(ctx context.Context, since time.Time) (map[int64]TrafficPoint, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT client_id, SUM(rx), SUM(tx) FROM traffic_hourly WHERE hour >= ? GROUP BY client_id`,
+		since.Unix()/3600)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]TrafficPoint{}
+	for rows.Next() {
+		var id int64
+		var p TrafficPoint
+		if err := rows.Scan(&id, &p.Rx, &p.Tx); err != nil {
+			return nil, err
+		}
+		out[id] = p
+	}
+	return out, rows.Err()
+}
+
+// StageChange is a change of a client's connection stage.
+type StageChange struct {
+	ClientID int64
+	At       time.Time
+	Code     string
+	Level    string
+	Title    string
+}
+
+// StageChangeKeep is how long the history of stages is kept.
+const StageChangeKeep = 30 * 24 * time.Hour
+
+// AddStageChange records a new stage; the caller only calls it when the
+// stage differs from the last one.
+func (s *Store) AddStageChange(ctx context.Context, c StageChange) error {
+	if _, err := s.q.ExecContext(ctx, `INSERT INTO stage_changes(client_id, at, code, level, title) VALUES(?, ?, ?, ?, ?)`,
+		c.ClientID, c.At.Unix(), c.Code, c.Level, c.Title); err != nil {
+		return err
+	}
+	_, err := s.q.ExecContext(ctx, `DELETE FROM stage_changes WHERE at < ?`, s.now().Add(-StageChangeKeep).Unix())
+	return err
+}
+
+// LastStages returns the latest stage of every client that has one, as
+// "code/level" (the stage without the fork's counters has one code and two
+// levels: a recent handshake or an old one).
+func (s *Store) LastStages(ctx context.Context) (map[int64]string, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT client_id, code || '/' || level FROM stage_changes s
+		WHERE id = (SELECT MAX(id) FROM stage_changes WHERE client_id = s.client_id)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var code string
+		if err := rows.Scan(&id, &code); err != nil {
+			return nil, err
+		}
+		out[id] = code
+	}
+	return out, rows.Err()
+}
+
+// StageChanges returns a client's stage history, newest first.
+func (s *Store) StageChanges(ctx context.Context, clientID int64, limit int) ([]StageChange, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT at, code, level, title FROM stage_changes WHERE client_id = ?
+		ORDER BY at DESC, id DESC LIMIT ?`, clientID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StageChange
+	for rows.Next() {
+		var at int64
+		c := StageChange{ClientID: clientID}
+		if err := rows.Scan(&at, &c.Code, &c.Level, &c.Title); err != nil {
+			return nil, err
+		}
+		c.At = time.Unix(at, 0)
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // ResetCounterBaseline forgets the last seen counters, e.g. after the

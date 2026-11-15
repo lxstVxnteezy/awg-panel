@@ -444,14 +444,15 @@ func (p *Panel) ClientRows(ctx context.Context) ([]ClientRow, bool, error) {
 
 // collectDiag stores a sample per client from the core's counters.
 func (p *Panel) collectDiag(ctx context.Context) error {
-	d, err := p.Core.Diag(ctx)
-	if errors.Is(err, awg.ErrNoDiag) {
-		return nil
-	}
+	clients, err := p.Store.Clients(ctx)
 	if err != nil {
 		return err
 	}
-	clients, err := p.Store.Clients(ctx)
+	d, err := p.Core.Diag(ctx)
+	if errors.Is(err, awg.ErrNoDiag) {
+		// the stages from the handshake time alone
+		return p.recordStages(ctx, clients, nil, time.Now())
+	}
 	if err != nil {
 		return err
 	}
@@ -464,5 +465,8 @@ func (p *Panel) collectDiag(ctx context.Context) error {
 		samples = append(samples, store.Sample{ClientID: c.ID, At: d.At, Rx: pd.Rx, Tx: pd.Tx, Inits: int64(pd.Inits),
 			LastTransport: pd.LastTransport, SessionStart: pd.SessionStart})
 	}
-	return p.Store.AddSamples(ctx, samples, 24*time.Hour)
+	if err := p.Store.AddSamples(ctx, samples, 24*time.Hour); err != nil {
+		return err
+	}
+	return p.recordStages(ctx, clients, d, d.At)
 }

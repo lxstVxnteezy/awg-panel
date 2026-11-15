@@ -657,3 +657,57 @@ func TestNeighboursCard(t *testing.T) {
 		}
 	}
 }
+
+type webAlerts struct{ sent []panel.Alert }
+
+func (w *webAlerts) Send(_ context.Context, _ panel.AlertSettings, a panel.Alert) error {
+	w.sent = append(w.sent, a)
+	return nil
+}
+
+func TestTrafficJournalAlerts(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	ctx := context.Background()
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	if _, b := e.get(t, ""); strings.Contains(b, "Трафик сервера") {
+		t.Fatal("traffic card without clients")
+	}
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+	if _, b := e.get(t, ""); !strings.Contains(b, "Пока нет данных") {
+		t.Fatal("empty traffic not explained")
+	}
+	c := mustClient(t, e, 1)
+	e.st.UpdateStats(ctx, []store.PeerStat{{PublicKey: c.Keys.Public, Rx: 3 << 20, Tx: 50 << 20, LastHandshake: time.Now()}})
+	e.st.AddStageChange(ctx, store.StageChange{ClientID: 1, At: time.Now().Add(-time.Hour), Code: "stalled", Level: "bad", Title: "Передача обрывается"})
+	e.st.AddStageChange(ctx, store.StageChange{ClientID: 1, At: time.Now(), Code: "ok", Level: "ok", Title: "Соединение работает"})
+
+	_, b := e.get(t, "")
+	for _, want := range []string{"Трафик сервера", "53.0 МБ", "Больше всего за 30 дней", "phone", "100 %", `class="b-to"`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("clients page lacks %q", want)
+		}
+	}
+	_, b = e.get(t, "clients/1")
+	for _, want := range []string{"Последние сутки, по часам", "Журнал соединения", "Передача обрывается", "к клиенту 50.0 МБ"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("client page lacks %q", want)
+		}
+	}
+
+	rec := &webAlerts{}
+	e.p.Alerts = rec
+	token := "123456789:AAH" + strings.Repeat("x", 32)
+	b = body(e.post(t, "server/alerts", url.Values{"telegram_token": {token}, "telegram_chat": {"-1001"}}))
+	if !strings.Contains(b, "Уведомления сохранены") || strings.Contains(b, token) || !strings.Contains(b, "сохранён — оставьте пустым") {
+		t.Fatal("alerts not saved, or the token is on the page")
+	}
+	body(e.post(t, "server/alerts-test", nil))
+	if len(rec.sent) != 1 || rec.sent[0].Event != "test" {
+		t.Fatalf("test alert: %+v", rec.sent)
+	}
+	if b := body(e.post(t, "server/alerts", url.Values{"telegram_chat": {"-1001"}, "webhook_url": {"ftp://x"}})); !strings.Contains(b, "адрес вебхука") {
+		t.Fatal("bad webhook accepted")
+	}
+}

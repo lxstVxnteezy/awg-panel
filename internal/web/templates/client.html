@@ -86,6 +86,29 @@
       <p class="muted small">Отчёт для чата или issue: без ключей, адреса скрыты.</p>
     </section>
 
+    <section class="card" id="traffic">
+      <h2>Трафик</h2>
+      {{if .Traffic.Empty}}
+      <p class="muted">За 30 дней через туннель ничего не прошло (или панель ещё не собрала данные).</p>
+      {{else}}
+      <h3 class="small-head">Последние сутки, по часам</h3>
+      {{template "chart" .Traffic.Hours}}
+      <h3 class="small-head">30 дней</h3>
+      {{template "chart" .Traffic.Days}}
+      {{template "trafficsums" .Traffic}}
+      {{end}}
+    </section>
+
+    {{if .Stages}}
+    <section class="card" id="stages">
+      <h2>Журнал соединения</h2>
+      <p class="muted small">Смены состояния за 30 дней, по опросам сервера. Повторяющийся обрыв в одно и то же время или после одного и того же объёма виден здесь, а не в одном снимке.</p>
+      <ul class="journal">
+        {{range .Stages}}<li class="state-{{.Level}}"><span class="dot"></span><span class="mono">{{date .At}} {{clock .At}}</span><span>{{.Title}}</span></li>{{end}}
+      </ul>
+    </section>
+    {{end}}
+
     {{with .Probe}}{{if .URL}}
     <section class="card">
       <h2>Проверка длинной передачи</h2>

@@ -66,6 +66,28 @@
 </section>
 {{end}}
 
+<section class="card" id="alerts">
+  <h2>Уведомления о тревоге</h2>
+  <p class="muted">Когда все клиенты пропадают одновременно (обычно — блокировка IP), панель напишет в Telegram или отправит вебхук, а потом — что связь вернулась. Без настройки тревога видна только в панели.</p>
+  <form method="post" action="{{base}}server/alerts" class="grid">
+    <label>Токен бота Telegram
+      <input name="telegram_token" type="password" autocomplete="off" placeholder="{{if .AlertToken}}сохранён — оставьте пустым{{else}}123456789:AA… от @BotFather{{end}}">
+    </label>
+    <label>chat_id
+      <input name="telegram_chat" value="{{.Alerts.TelegramChat}}" autocomplete="off" placeholder="-1001234567890 или @канал">
+    </label>
+    <label class="wide">Вебхук (POST, JSON)
+      <input name="webhook_url" value="{{.Alerts.WebhookURL}}" autocomplete="off" placeholder="https://…">
+    </label>
+    {{if .AlertToken}}<label class="check wide"><input type="checkbox" name="telegram_clear"> Удалить сохранённый токен</label>{{end}}
+    <div class="actions wide"><button>Сохранить</button></div>
+  </form>
+  {{if or .AlertToken .Alerts.WebhookURL}}
+  <form method="post" action="{{base}}server/alerts-test" class="inline"><button class="secondary">Отправить проверку</button></form>
+  {{end}}
+  <p class="muted small">chat_id своего чата покажет, например, бот @userinfobot. Токен хранится в базе панели, как и ключи, и на страницу не выводится.</p>
+</section>
+
 <section class="card" id="move">
   <h2>Если IP заблокировали</h2>
   <p class="muted">Признак — на главной: «Все клиенты пропали одновременно». Сначала проверьте подключение из другой сети: блокировка бывает только у части операторов.</p>

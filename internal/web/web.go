@@ -81,6 +81,11 @@ func New(p *panel.Panel, basePath string, secure bool) (*Server, error) {
 		"online": func(c store.Client) bool {
 			return panel.Online(c, s.now())
 		},
+		// chart geometry for inline SVG (the CSP allows no inline styles)
+		"num":    func(f float64) string { return strconv.FormatFloat(f, 'f', 2, 64) },
+		"chartW": func(b []panel.TrafficBar) int { return len(b) * 10 },
+		"sum":    func(p store.TrafficPoint) int64 { return p.Rx + p.Tx },
+		"pct":    func(f float64) string { return strconv.FormatFloat(f, 'f', 0, 64) + " %" },
 	}
 	for _, page := range []string{"login", "setup", "clients", "client", "server", "account", "diagnostics", "audit"} {
 		t, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
@@ -504,6 +509,8 @@ type serverPageData struct {
 	Fallback     panel.Fallback
 	Neighbours   []panel.Neighbour
 	NeighbourSum []panel.AddressCheck
+	Alerts       panel.AlertSettings // the token is never sent to the page
+	AlertToken   bool                // a token is saved
 }
 
 func (s *Server) coreData(ctx context.Context, d *serverPageData) {
@@ -604,6 +611,11 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 	d.EndpointIsIP = ipErr == nil
 	d.Fallback = s.p.FallbackStatus(r.Context())
 	d.Neighbours, d.NeighbourSum = s.p.Neighbours(r.Context())
+	if a, err := s.p.AlertSettings(r.Context()); err == nil {
+		d.AlertToken = a.TelegramToken != ""
+		a.TelegramToken = ""
+		d.Alerts = a
+	}
 	s.render(w, r, "server", "Сервер", true, d)
 }
 
@@ -642,6 +654,14 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 	case "fallback-off":
 		action = "Выключение fallback на сайт"
 		err, ok = s.p.SetFallback(ctx, false), "Fallback выключен: на всё, что не AWG, порт VPN снова молчит."
+	case "alerts":
+		action = "Изменение уведомлений о тревоге"
+		in := panel.AlertSettings{TelegramToken: r.PostFormValue("telegram_token"), TelegramChat: r.PostFormValue("telegram_chat"),
+			WebhookURL: r.PostFormValue("webhook_url")}
+		err, ok = s.p.SaveAlertSettings(ctx, in, r.PostFormValue("telegram_clear") == "on"), "Уведомления сохранены."
+	case "alerts-test":
+		action = "Проверка уведомлений"
+		err, ok = s.p.TestAlert(ctx), "Проверочное сообщение отправлено."
 	case "regenerate":
 		action = "Обновление параметров обфускации"
 		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."
@@ -701,6 +721,9 @@ func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request) {
 
 type clientsPageData struct {
 	Health  panel.Health
+	Traffic panel.TrafficView
+	Top     []panel.TopClient
+	Online  int // clients working right now
 	Server  store.Server
 	Rows    []panel.ClientRow
 	HasDiag bool // the core reports activity separately from handshakes
@@ -726,10 +749,25 @@ func (s *Server) clientsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	sv.Interface = s.p.InterfaceName(sv) // shown on the page
 	info := s.p.Core.Detect(r.Context())
-	s.render(w, r, "clients", "Клиенты", true, clientsPageData{
+	d := clientsPageData{
 		Server: sv, Rows: rows, HasDiag: hasDiag, Up: s.p.Core.IsUp(r.Context()), Core: info.Kind(), Tools: info.Tools,
 		Health: s.p.ServerHealth(r.Context()),
-	})
+	}
+	for _, row := range rows {
+		if row.Stage.Level == "ok" && row.Client.Enabled {
+			d.Online++
+		}
+	}
+	now := s.now()
+	if d.Traffic, err = s.p.Traffic(r.Context(), 0, now); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if d.Top, err = s.p.TopClients(r.Context(), now, 5); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, "clients", "Клиенты", true, d)
 }
 
 func (s *Server) addClient(w http.ResponseWriter, r *http.Request) {
@@ -759,6 +797,8 @@ type clientPageData struct {
 	Probe           panel.ProbeView
 	DirectRU        bool   // DirectDomains has the Russian preset
 	DirectExtra     string // the rest of DirectDomains
+	Traffic         panel.TrafficView
+	Stages          []store.StageChange // newest first
 }
 
 // maxQRBytes is what a QR code can carry at the lowest error correction.
@@ -790,6 +830,14 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Diag = s.p.DiagnoseClient(r.Context(), c)
 	d.Probe = s.p.ClientProbe(r.Context(), c.ID)
+	if d.Traffic, err = s.p.Traffic(r.Context(), c.ID, s.now()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if d.Stages, err = s.p.Store.StageChanges(r.Context(), c.ID, 20); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	var extra []string
 	for _, x := range strings.Split(c.DirectDomains, ",") {
 		x = strings.TrimSpace(x)

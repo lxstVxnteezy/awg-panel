@@ -18,6 +18,28 @@
   {{if not .Up}}<a class="btn small" href="{{base}}server">Запустить</a>{{end}}
 </section>
 
+{{if .Rows}}
+<section class="card" id="traffic">
+  <div class="list-head">
+    <h2>Трафик сервера</h2>
+    <span class="muted">на связи {{.Online}} из {{len .Rows}}</span>
+  </div>
+  {{if .Traffic.Empty}}
+  <p class="muted">Пока нет данных: панель считает трафик с момента обновления, раз в полминуты.</p>
+  {{else}}
+  {{template "chart" .Traffic.Days}}
+  {{template "trafficsums" .Traffic}}
+  {{if .Top}}
+  <h3 class="small-head">Больше всего за 30 дней</h3>
+  <ul class="top-list">
+    {{range .Top}}<li><a href="{{base}}clients/{{.Client.ID}}">{{.Client.Name}}</a><span class="mono">{{bytes .Total}}</span><span class="muted">{{pct .Share}}</span></li>{{end}}
+  </ul>
+  <p class="muted small">По отчётам, банят в первую очередь серверы с большим трафиком из России: если один клиент гонит большую часть объёма, его стоит перенести на отдельный сервер или включить ему «Российские сайты напрямую».</p>
+  {{end}}
+  {{end}}
+</section>
+{{end}}
+
 <section class="card">
   <div class="list-head">
     <h1>Клиенты <span class="count">{{len .Rows}}</span></h1>

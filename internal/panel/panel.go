@@ -60,7 +60,11 @@ type Panel struct {
 	Interface string
 	// Probe checks that something answers QUIC; nil = a real UDP probe.
 	Probe Prober
-	mu    sync.Mutex // serializes config changes
+	// Alerts sends the alarm out of the panel; nil = the real sender.
+	Alerts AlertSender
+	mu     sync.Mutex // serializes config changes
+	stages stageLog
+	alarm  alarmState
 }
 
 // InterfaceName is the name of the interface the panel really drives: the
@@ -708,6 +712,9 @@ func (p *Panel) CollectStats(ctx context.Context, interval time.Duration) {
 	for {
 		if err := p.collectOnce(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("stats: %v", err)
+		}
+		if ctx.Err() == nil {
+			p.checkAlarm(ctx)
 		}
 		select {
 		case <-ctx.Done():

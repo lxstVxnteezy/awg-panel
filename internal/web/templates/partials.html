@@ -55,3 +55,25 @@
   <a href="{{base}}server#move">Что делать, если IP заблокировали</a>
 </section>
 {{end}}{{end}}
+
+{{define "chart"}}{{/* bars of panel.TrafficBar: upload at the bottom, download on top */}}
+<figure class="chart">
+  <svg viewBox="0 0 {{chartW .}} 100" preserveAspectRatio="none" role="img" aria-label="Трафик по времени">
+    {{range .}}<g><title>{{.Title}}</title>
+      <rect class="b-hit" x="{{num .X}}" y="0" width="{{num .W}}" height="100"/>
+      {{if .FromH}}<rect class="b-from" x="{{num .X}}" y="{{num .FromY}}" width="{{num .W}}" height="{{num .FromH}}"/>{{end}}
+      {{if .ToH}}<rect class="b-to" x="{{num .X}}" y="{{num .ToY}}" width="{{num .W}}" height="{{num .ToH}}"/>{{end}}
+    </g>{{end}}
+  </svg>
+  <div class="chart-labels cols-{{len .}}">{{range .}}<span>{{.Label}}</span>{{end}}</div>
+</figure>
+{{end}}
+
+{{define "trafficsums"}}
+<dl class="rows compact">
+  <div><dt>За сутки</dt><dd class="mono">{{bytes (sum .Day)}} <small class="muted">↓ {{bytes .Day.Tx}} · ↑ {{bytes .Day.Rx}}</small></dd></div>
+  <div><dt>За 7 дней</dt><dd class="mono">{{bytes (sum .Week)}}</dd></div>
+  <div><dt>За 30 дней</dt><dd class="mono">{{bytes (sum .Month)}}</dd></div>
+</dl>
+<p class="chart-legend muted small"><span class="key key-to"></span>к клиенту (загрузка) <span class="key key-from"></span>от клиента (отдача)</p>
+{{end}}
