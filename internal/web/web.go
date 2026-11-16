@@ -145,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+sb+"c/{token}", s.subscription)
 	mux.HandleFunc("GET "+sb+"c/{token}/config", s.subscriptionConfig)
 	mux.HandleFunc("GET "+sb+"c/{token}/qr.png", s.subscriptionQR)
+	mux.HandleFunc("GET "+sb+"c/{token}/blocked.lst", s.subscriptionList)
 
 	return securityHeaders(s.sameOrigin(mux))
 }
@@ -514,6 +515,7 @@ type serverPageData struct {
 	AlertToken   bool                // a token is saved
 	HeaderLoss   string              // "0.35 %" when wide H ranges drop packets (old databases); "" otherwise
 	Junk         junkView
+	BlockList    panel.BlockList
 }
 
 // junkView is the junk block of the server page.
@@ -622,6 +624,7 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 	_, ipErr := netip.ParseAddr(sv.Endpoint)
 	d.EndpointIsIP = ipErr == nil
 	// a share this size is what the generator's narrow ranges give at most
+	d.BlockList = s.p.BlockList(r.Context())
 	d.Junk = junkView{Jc: sv.Obf.JunkCount(), Jmin: sv.Obf.Jmin, Jmax: sv.Obf.Jmax, Set: sv.Obf.JunkSet,
 		IPackets: sv.Obf.Level.HasIPackets(), Level10: sv.Obf.Level == gen.Level10,
 		MaxJc: gen.MaxJunkCount, MaxSize: gen.MaxJunkSize}
@@ -706,6 +709,14 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 		if reset {
 			ok = "Junk возвращён по умолчанию. Клиенты получат его со следующим конфигом."
 		}
+	case "blocklist":
+		action = "Обновление списка заблокированных сайтов"
+		if r.PostFormValue("refresh") != "" {
+			err = s.p.RefreshBlockList(ctx)
+		} else {
+			err = s.p.SetBlockListURL(ctx, r.PostFormValue("url"))
+		}
+		ok = fmt.Sprintf("Список обновлён: %d доменов. Клиенты на форке получат его сами.", len(s.p.BlockList(ctx).Names))
 	case "regenerate":
 		action = "Обновление параметров обфускации"
 		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."
@@ -860,7 +871,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	c, conf, err := s.p.ClientConfig(r.Context(), id)
+	c, conf, err := s.clientConf(r, id)
 	var shown bool
 	defer func() {
 		s.recordAdminAction(r, adminID(r), "Просмотр конфига клиента", id, shown)
@@ -919,7 +930,7 @@ func (s *Server) clientConfig(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	c, conf, err := s.p.ClientConfig(r.Context(), id)
+	c, conf, err := s.clientConf(r, id)
 	var sent bool
 	defer func() {
 		s.recordAdminAction(r, adminID(r), "Скачивание конфига клиента", id, sent)
@@ -940,7 +951,7 @@ func (s *Server) clientQR(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_, conf, err := s.p.ClientConfig(r.Context(), id)
+	_, conf, err := s.clientConf(r, id)
 	var sent bool
 	defer func() { s.recordAdminAction(r, adminID(r), "Выдача QR-кода клиента", id, sent) }()
 	if err != nil {
@@ -1210,7 +1221,48 @@ func (s *Server) subConfig(w http.ResponseWriter, r *http.Request) (store.Client
 		http.NotFound(w, r)
 		return c, "", false
 	}
-	return c, conf, true
+	return c, s.withBlockList(r, c, conf), true
+}
+
+// clientConf is the client's config as the panel hands it out: with the
+// ready list of blocked sites when the client takes it.
+func (s *Server) clientConf(r *http.Request, id int64) (store.Client, string, error) {
+	c, conf, err := s.p.ClientConfig(r.Context(), id)
+	if err != nil {
+		return c, conf, err
+	}
+	return c, s.withBlockList(r, c, conf), nil
+}
+
+// withBlockList names the list behind the client's subscription link in
+// its config, when there is a link a phone can reach.
+func (s *Server) withBlockList(r *http.Request, c store.Client, conf string) string {
+	if c.SubToken == "" {
+		return conf
+	}
+	u := s.subURL(r, c.SubToken) + "/blocked.lst"
+	if loopbackURL(u) {
+		return conf
+	}
+	return panel.WithBlockList(conf, c, u, s.p.BlockList(r.Context()))
+}
+
+// subscriptionList serves the list of blocked sites to a client with a
+// valid link; the app fetches it itself and keeps it current.
+func (s *Server) subscriptionList(w http.ResponseWriter, r *http.Request) {
+	if _, _, err := s.p.SubConfig(r.Context(), r.PathValue("token")); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	b := s.p.BlockList(r.Context())
+	if len(b.Names) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex")
+	io.WriteString(w, strings.Join(b.Names, "\n")+"\n")
 }
 
 func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {

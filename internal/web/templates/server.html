@@ -135,6 +135,22 @@
 </section>
 {{end}}
 
+{{with .BlockList}}
+<section class="card" id="blocklist">
+  <h2>Список заблокированных сайтов</h2>
+  <p class="muted">Для клиентов на форке в режиме «В туннель только заблокированное» с готовым списком. Панель раз в сутки скачивает общий список и отдаёт его по ссылке подписки клиента; приложение само берёт его оттуда напрямую и обновляет без нового конфига. Нужна ссылка подписки у клиента и адрес панели, доступный с телефона.</p>
+  <p>{{if .Names}}Сейчас: <b>{{len .Names}}</b> доменов, обновлён {{date .Fetched}} {{clock .Fetched}}.{{else}}Список ещё не скачан — клиенты пользуются встроенным списком ядра.{{end}}
+    {{if .Err}}<span class="warn-text">Последняя попытка не удалась: {{.Err}}</span>{{end}}</p>
+  <form method="post" action="{{base}}server/blocklist" class="grid">
+    <label class="wide">Источник (по одному домену в строке)
+      <input name="url" class="mono" value="{{.Source}}" autocomplete="off">
+      <small>По умолчанию — общий список itdoginfo/allow-domains «Russia inside». Домены без точки (целые зоны вроде .ua) пропускаются.</small>
+    </label>
+    <div class="actions wide"><button>Сохранить</button> <button name="refresh" value="1" class="secondary" formnovalidate>Обновить сейчас</button></div>
+  </form>
+</section>
+{{end}}
+
 {{with .Junk}}
 <section class="card" id="junk">
   <h2>Junk-пакеты</h2>
