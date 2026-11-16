@@ -202,7 +202,7 @@ func clientHelloFromInitials(t *testing.T, pkts [][]byte) []byte {
 }
 
 func TestQuicInitialsLookLikeHTTP3(t *testing.T) {
-	pkts, err := quicInitials("vk.com")
+	pkts, err := quicInitials("vk.com", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestQuicInitialsLookLikeHTTP3(t *testing.T) {
 // No SNI: the ClientHello a browser sends to an IP address, otherwise
 // Chrome's.
 func TestQuicInitialsWithoutSNI(t *testing.T) {
-	pkts, err := quicInitials("")
+	pkts, err := quicInitials("", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,8 +258,8 @@ func TestQuicInitialsWithoutSNI(t *testing.T) {
 }
 
 func TestClientHelloIsRandomized(t *testing.T) {
-	a, _ := clientHello("vk.com", nil)
-	b, _ := clientHello("vk.com", nil)
+	a, _ := clientHello("vk.com", nil, false)
+	b, _ := clientHello("vk.com", nil, false)
 	if bytes.Equal(a, b) {
 		t.Fatal("two ClientHellos are identical")
 	}
@@ -282,4 +282,26 @@ func extensionTypes(t *testing.T, m []byte) []uint16 {
 		exts = exts[4+int(binary.BigEndian.Uint16(exts[2:])):]
 	}
 	return out
+}
+
+// A classic ClientHello (no post-quantum key share) is one Initial, still
+// a complete ClientHello with SNI, h3 and an X25519 share.
+func TestClassicInitialIsOneDatagram(t *testing.T) {
+	pkts, err := quicInitials("vk.com", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkts) != 1 || len(pkts[0]) != initialDatagram {
+		t.Fatalf("%d Initials, want one of %d bytes", len(pkts), initialDatagram)
+	}
+	hello := clientHelloFromInitials(t, pkts)
+	if sni, alpn := sniFromClientHello(t, hello); sni != "vk.com" || alpn != "h3" {
+		t.Errorf("sni=%q alpn=%q", sni, alpn)
+	}
+	if bytes.Contains(hello, []byte{0x11, 0xec}) {
+		t.Error("classic ClientHello names X25519MLKEM768")
+	}
+	if !bytes.Contains(hello, []byte{0x00, 0x1d, 0x00, 0x20}) {
+		t.Error("no X25519 key share")
+	}
 }

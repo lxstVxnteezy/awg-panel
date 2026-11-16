@@ -1,0 +1,87 @@
+package web
+
+import (
+	"context"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+// A client on a router gets one short I-packet that fits the kernel
+// module; turning it off brings back the full flight. Fork clients do not
+// see the option: they build their own Initial.
+func TestCompactIPacketsForKernelModule(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	setup := url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"dns": {"1.1.1.1"}, "mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}
+	if b := body(e.post(t, "setup", setup)); !strings.Contains(b, "Сервер настроен") {
+		t.Fatalf("setup: %s", firstMsg(b))
+	}
+	e.post(t, "clients", url.Values{"name": {"router"}}).Body.Close()
+
+	_, page := e.get(t, "clients/1")
+	if !strings.Contains(page, "clients/1/compact") {
+		t.Fatal("no kernel module option on the client page")
+	}
+	_, conf := e.get(t, "clients/1/config")
+	if !strings.Contains(conf, "\nI2 = ") {
+		t.Fatal("the default config should carry the full two-datagram flight")
+	}
+
+	if b := body(e.post(t, "clients/1/compact", url.Values{"compact": {"on"}})); !strings.Contains(b, "Короткие I-пакеты") {
+		t.Fatalf("compact on: %s", firstMsg(b))
+	}
+	_, conf = e.get(t, "clients/1/config")
+	if !strings.Contains(conf, "\nI1 = ") || strings.Contains(conf, "\nI2 = ") {
+		t.Fatalf("compact config should have I1 only:\n%s", conf)
+	}
+
+	// a reissue keeps the choice
+	e.post(t, "clients/1/reissue", url.Values{}).Body.Close()
+	if _, conf = e.get(t, "clients/1/config"); strings.Contains(conf, "\nI2 = ") {
+		t.Fatal("reissue brought the full flight back")
+	}
+
+	e.post(t, "clients/1/compact", url.Values{}).Body.Close()
+	if _, conf = e.get(t, "clients/1/config"); !strings.Contains(conf, "\nI2 = ") {
+		t.Fatal("turning the option off should bring the full flight back")
+	}
+
+	e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}}).Body.Close()
+	if _, page = e.get(t, "clients/1"); strings.Contains(page, "clients/1/compact") {
+		t.Fatal("fork clients build their own Initial and need no compact option")
+	}
+}
+
+// A database from an older panel keeps its wide H ranges on 3.1: the
+// server page says what they cost and the warning goes away after the
+// parameters are regenerated.
+func TestWideHeaderRangesWarning(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	setup := url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"dns": {"1.1.1.1"}, "mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}
+	e.post(t, "setup", setup).Body.Close()
+	if _, page := e.get(t, "server"); strings.Contains(page, "Широкие диапазоны") {
+		t.Fatal("new parameters should not trigger the warning")
+	}
+
+	ctx := context.Background()
+	sv, err := e.st.Server(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv.Obf.H1, sv.Obf.H2, sv.Obf.H3 = "100000000-110000000", "200000000-210000000", "300000000-310000000"
+	if err := e.st.SaveServer(ctx, sv); err != nil {
+		t.Fatal(err)
+	}
+	if _, page := e.get(t, "server"); !strings.Contains(page, "Широкие диапазоны") || !strings.Contains(page, "0.70 %") {
+		t.Fatal("no warning about wide H ranges")
+	}
+
+	e.post(t, "server/regenerate", url.Values{}).Body.Close()
+	if _, page := e.get(t, "server"); strings.Contains(page, "Широкие диапазоны") {
+		t.Fatal("the warning stays after regeneration")
+	}
+}

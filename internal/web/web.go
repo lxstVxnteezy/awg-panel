@@ -512,6 +512,7 @@ type serverPageData struct {
 	NeighbourSum []panel.AddressCheck
 	Alerts       panel.AlertSettings // the token is never sent to the page
 	AlertToken   bool                // a token is saved
+	HeaderLoss   string              // "0.35 %" when wide H ranges drop packets (old databases); "" otherwise
 }
 
 func (s *Server) coreData(ctx context.Context, d *serverPageData) {
@@ -610,6 +611,10 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 	d.Address = s.p.CheckServerAddresses(r.Context())
 	_, ipErr := netip.ParseAddr(sv.Endpoint)
 	d.EndpointIsIP = ipErr == nil
+	// a share this size is what the generator's narrow ranges give at most
+	if loss := sv.Obf.HeaderLoss(); loss > 0.0001 {
+		d.HeaderLoss = strconv.FormatFloat(loss*100, 'f', 2, 64) + " %"
+	}
 	d.Fallback = s.p.FallbackStatus(r.Context())
 	d.Neighbours, d.NeighbourSum = s.p.Neighbours(r.Context())
 	if a, err := s.p.AlertSettings(r.Context()); err == nil {
@@ -805,6 +810,7 @@ type clientPageData struct {
 	SplitExtra      string // the admin's own domains
 	Traffic         panel.TrafficView
 	Stages          []store.StageChange // newest first
+	HasIPackets     bool                // the server's level gives clients I-packets
 }
 
 // maxQRBytes is what a QR code can carry at the lowest error correction.
@@ -829,7 +835,7 @@ func (s *Server) clientPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	d := clientPageData{Client: c, Config: conf, QR: len(conf) <= maxQRBytes, DefaultRotation: panel.DefaultPortRotation}
+	d := clientPageData{Client: c, Config: conf, QR: len(conf) <= maxQRBytes, DefaultRotation: panel.DefaultPortRotation, HasIPackets: len(c.IPackets) > 0}
 	if c.SubToken != "" {
 		d.SubLink = s.subURL(r, c.SubToken)
 		d.SubLinkLocal = loopbackURL(d.SubLink)
@@ -943,6 +949,14 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 	case "reissue":
 		action = "Перевыпуск конфига клиента"
 		err, msg = s.p.ReissueClient(ctx, id), "Конфиг перевыпущен: старый больше не работает. Передайте клиенту новый."
+	case "compact":
+		on := r.PostFormValue("compact") == "on"
+		action = "Изменение I-пакетов клиента для модуля ядра"
+		err = s.p.SetClientCompactIPackets(ctx, id, on)
+		msg = "I-пакеты как у Chrome (две датаграммы). Клиенту нужно заново импортировать конфиг."
+		if on {
+			msg = "Короткие I-пакеты для роутера или Linux с модулем ядра. Клиенту нужно заново импортировать конфиг."
+		}
 	case "port-rotation":
 		rang := ""
 		if r.PostFormValue("fork") == "on" {

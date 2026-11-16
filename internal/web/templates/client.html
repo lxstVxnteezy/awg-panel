@@ -155,6 +155,16 @@
         <p class="muted small">Вместо фиксированных байт в конфиг попадает <code>I1 = &lt;quic sni=…&gt;</code> (или <code>&lt;quic&gt;</code> без SNI, если у сервера нет домена): каждый хендшейк выглядит как новое подключение HTTP/3, а конфиг помещается в QR-код. Официальные приложения AmneziaVPN и AmneziaWG такой конфиг (и строку <code>PortRotation</code>) не импортируют — включайте только для устройств с форком.</p>
         <div><button class="btn">Сохранить</button></div>
       </form>
+      {{if and .HasIPackets (not $c.PortRotation)}}
+      <form method="post" action="{{base}}clients/{{$c.ID}}/compact" class="fold-body">
+        <label class="check">
+          <input type="checkbox" name="compact" {{if $c.CompactIPackets}}checked{{end}}>
+          <span><b>Роутер или Linux с модулем ядра</b> (Keenetic, OpenWRT, awg-quick с модулем): короткие I-пакеты — один QUIC Initial без постквантового ключа</span>
+        </label>
+        <p class="muted small">Модуль ядра принимает I1–I5 не больше ~3 КБ, а полный Initial как у Chrome занимает около 5 КБ: интерфейс поднимается, <code>awg show</code> пишет «Message too long», трафик не идёт. Телефонам и Windows это не нужно. После смены клиент заново импортирует конфиг; ключи не меняются.</p>
+        <div><button class="btn secondary">Сохранить</button></div>
+      </form>
+      {{end}}
     </details>
 
     <details class="card fold">
