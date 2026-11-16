@@ -46,7 +46,7 @@ build() {
 	mkdir -p "$WORK"
 	(cd "$FORK_SRC" && CGO_ENABLED=0 go build -o "$WORK/amneziawg-go-fork" .)
 	(cd "$ROOT" && CGO_ENABLED=0 go build -o "$WORK/amneziawg-go-official" github.com/amnezia-vpn/amneziawg-go/v3)
-	(cd "$ROOT" && go run ./test/bench/benchconf -out "$WORK" -endpoint 10.99.2.10:443 -sni bench.example)
+	(cd "$ROOT" && go run ./test/bench/benchconf -out "$WORK" -endpoint 10.99.2.10:443 -sni bench.example -jc "${BENCH_JC:--1}")
 	(cd "$BENCH/impair" && CGO_ENABLED=0 go build -o "$WORK/impair" .)
 	cp "$BENCH/pcapstat.py" "$BENCH/sink.py" "$WORK/"
 	# what is fetched, the same through the tunnel and from the HTTP/3

@@ -26,17 +26,23 @@ func main() {
 	endpoint := flag.String("endpoint", "10.99.2.10:443", "server address as clients see it")
 	sni := flag.String("sni", "bench.example", "SNI of the I-packets")
 	level := flag.String("level", "3.1", "AmneziaWG level")
+	jc := flag.Int("jc", -1, "junk packets (Jc) as an administrator would set it; -1 keeps the panel's default")
 	flag.Parse()
-	if err := run(*out, *endpoint, *sni, gen.Level(*level)); err != nil {
+	if err := run(*out, *endpoint, *sni, gen.Level(*level), *jc); err != nil {
 		fmt.Fprintln(os.Stderr, "benchconf:", err)
 		os.Exit(1)
 	}
 }
 
-func run(out, endpoint, sni string, level gen.Level) error {
+func run(out, endpoint, sni string, level gen.Level, jc int) error {
 	obf, err := gen.NewObfuscation(level)
 	if err != nil {
 		return err
+	}
+	if jc >= 0 {
+		if err := obf.SetJunk(jc, obf.Jmin, obf.Jmax); err != nil {
+			return err
+		}
 	}
 	ap, err := netip.ParseAddrPort(endpoint)
 	if err != nil {
