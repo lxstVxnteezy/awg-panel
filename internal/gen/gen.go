@@ -293,11 +293,14 @@ func (o Obfuscation) ClientMSS() int {
 	return quicDatagram - 32 - o.S4 - 40
 }
 
-// MSSRule is the iptables rule (op -I or -D) that lowers the MSS in SYNs
-// sent to the clients (%i, the interface awg-quick substitutes) to mss. It
-// never raises one: a server announcing less keeps its value.
+// MSSRule is the iptables rules (op -I or -D) that lower the MSS in SYNs
+// sent to the clients (%i, the interface awg-quick substitutes) to mss:
+// FORWARD for sites on the internet, OUTPUT for the server's own services
+// (the long transfer test). They never raise one: a server announcing
+// less keeps its value.
 func MSSRule(op string, mss int) string {
-	return fmt.Sprintf("iptables -t mangle %s FORWARD -o %%i -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss %d:65535 -j TCPMSS --set-mss %d", op, mss+1, mss)
+	rule := "iptables -t mangle %s %s -o %%i -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss %d:65535 -j TCPMSS --set-mss %d"
+	return fmt.Sprintf(rule, op, "FORWARD", mss+1, mss) + "; " + fmt.Sprintf(rule, op, "OUTPUT", mss+1, mss)
 }
 
 // KernelChainBudget is how many netlink bytes I1-I5 may take together in
