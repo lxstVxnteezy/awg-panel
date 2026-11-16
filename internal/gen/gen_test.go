@@ -248,7 +248,7 @@ func TestServerConfigNAT(t *testing.T) {
 func TestServerConfigProbePort(t *testing.T) {
 	obf, _ := NewObfuscation(Level31)
 	sv := Server{PrivateKey: NewKeyPair().Private, Address: netip.MustParsePrefix("10.66.66.1/24"), ListenPort: 443, MTU: 1280, Obf: obf}
-	if conf := ServerConfig(sv, nil); strings.Contains(conf, "--dport 8088") || strings.Contains(conf, "-p tcp") {
+	if conf := ServerConfig(sv, nil); strings.Contains(conf, "--dport 8088") || strings.Contains(conf, "INPUT -i %i -p tcp") {
 		t.Error("probe rule without a probe port")
 	}
 	sv.ProbePort = 8088
@@ -421,5 +421,32 @@ func TestJunkChoice(t *testing.T) {
 	}
 	if o.JunkCount() != 4 {
 		t.Fatal("a rejected value changed the settings")
+	}
+}
+
+// With a QUIC disguise the server lowers the clients' TCP MSS so a full
+// segment fits Chrome's 1250-byte datagram; without one nothing changes.
+func TestClientMSS(t *testing.T) {
+	for _, level := range Levels {
+		o, err := NewObfuscation(level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conf := ServerConfig(Server{Address: netip.MustParsePrefix("10.66.66.1/24"), ListenPort: 443, MTU: 1280, Obf: o}, nil)
+		mss := o.ClientMSS()
+		if !level.HasIPackets() {
+			if mss != 0 || strings.Contains(conf, "TCPMSS") {
+				t.Fatalf("%s: MSS clamp without a QUIC disguise", level)
+			}
+			continue
+		}
+		if full := mss + 40 + 32 + o.S4; full != quicDatagram {
+			t.Fatalf("%s: a full segment makes a %d-byte datagram, want %d", level, full, quicDatagram)
+		}
+		for _, op := range []string{"-I", "-D"} {
+			if !strings.Contains(conf, MSSRule(op, mss)) {
+				t.Fatalf("%s: server config lacks the MSS rule %s", level, op)
+			}
+		}
 	}
 }
