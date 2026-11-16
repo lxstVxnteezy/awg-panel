@@ -161,15 +161,38 @@
 
 {{with .BlockList}}
 <section class="card" id="blocklist">
-  <h2>Список заблокированных сайтов</h2>
-  <p class="muted">Для клиентов на форке в режиме «В туннель только заблокированное» с готовым списком. Панель раз в сутки скачивает общий список и отдаёт его по ссылке подписки клиента; приложение само берёт его оттуда напрямую и обновляет без нового конфига. Нужна ссылка подписки у клиента и адрес панели, доступный с телефона.</p>
-  <p>{{if .Names}}Сейчас: <b>{{len .Names}}</b> доменов, обновлён {{date .Fetched}} {{clock .Fetched}}.{{else}}Список ещё не скачан — клиенты пользуются встроенным списком ядра.{{end}}
-    {{if .Err}}<span class="warn-text">Последняя попытка не удалась: {{.Err}}</span>{{end}}</p>
+  <h2>Готовые списки для раздельного туннелирования</h2>
+  <p class="muted">Для клиентов на форке с готовым списком: «В туннель только заблокированное» и «Российские сайты напрямую». Панель раз в сутки скачивает списки и категории geosite/geoip (формат v2ray/Xray), оставляет нужные и отдаёт их по ссылке подписки клиента; приложение берёт их само и обновляет без нового конфига. Нужны ссылка подписки у клиента и адрес панели, доступный с телефона.</p>
+  <ul class="evidence">
+    <li>Заблокированное: <b>{{len .Names}}</b> правил доменов, <b>{{len .Nets}}</b> сетей (сети идут в конфиг как маршруты туннеля, клиенту нужно заново скачать конфиг).</li>
+    <li>Российское: <b>{{len .Direct}}</b> правил доменов, <b>{{len .DirectNets}}</b> сетей.</li>
+    <li>{{if not .Fetched.IsZero}}Обновлено {{date .Fetched}} {{clock .Fetched}}.{{else}}Ещё не скачано — клиенты пользуются встроенными пресетами ядра.{{end}}
+      {{if .Err}}<span class="warn-text">Последняя попытка: {{.Err}}</span>{{end}}</li>
+  </ul>
   <form method="post" action="{{base}}server/blocklist" class="grid">
-    <label class="wide">Источник (по одному домену в строке)
+    <label class="wide">Список заблокированных сайтов (по домену в строке)
       <input name="url" class="mono" value="{{.Source}}" autocomplete="off">
-      <small>По умолчанию — общий список itdoginfo/allow-domains «Russia inside». Домены без точки (целые зоны вроде .ua) пропускаются.</small>
     </label>
+    <label class="wide">geosite.dat
+      <input name="geosite_url" class="mono" value="{{.GeoSite}}" autocomplete="off">
+    </label>
+    <label class="wide">geoip.dat
+      <input name="geoip_url" class="mono" value="{{.GeoIP}}" autocomplete="off">
+    </label>
+    <label>Заблокированное: категории geosite
+      <input name="blocked_sites" class="mono" value="{{.BlockedSiteCats}}" autocomplete="off">
+    </label>
+    <label>Заблокированное: категории geoip
+      <input name="blocked_ips" class="mono" value="{{.BlockedIPCats}}" autocomplete="off">
+      <small>Это маршруты на телефоне: не больше 3000 сетей. «ru-blocked» (~90 000) не подойдёт, «ru-blocked-community» (~900) — да.</small>
+    </label>
+    <label>Российское: категории geosite
+      <input name="direct_sites" class="mono" value="{{.DirectSiteCats}}" autocomplete="off">
+    </label>
+    <label>Российское: категории geoip
+      <input name="direct_ips" class="mono" value="{{.DirectIPCats}}" autocomplete="off">
+    </label>
+    <p class="muted small wide">Категории через запятую; «-» выключает часть. По умолчанию — файлы runetfreedom/russia-v2ray-rules-dat и список itdoginfo/allow-domains. Атрибуты geosite (@ads и т. п.) не поддерживаются: берётся вся категория.</p>
     <div class="actions wide"><button>Сохранить</button> <button name="refresh" value="1" class="secondary" formnovalidate>Обновить сейчас</button></div>
   </form>
 </section>
