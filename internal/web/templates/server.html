@@ -135,6 +135,30 @@
 </section>
 {{end}}
 
+<section class="card" id="debug">
+  <h2>Для разработчика</h2>
+  <p class="muted">Если что-то не работает: включите режим отладки, воспроизведите проблему (подключитесь с телефона или компьютера), затем скачайте отладочный архив и отправьте его разработчику.</p>
+  <p>Режим отладки: {{if .DebugKnown}}<b>{{if .DebugOn}}включён{{else}}выключен{{end}}</b>{{else}}<span class="muted">недоступен без systemd</span>{{end}}</p>
+  <div class="actions">
+    {{if .DebugKnown}}
+    <form method="post" action="{{base}}server/{{if .DebugOn}}debug-off{{else}}debug-on{{end}}" class="inline"
+      data-confirm="Интерфейс перезапустится на пару секунд, клиенты переподключатся сами." data-confirm-title="{{if .DebugOn}}Выключить{{else}}Включить{{end}} режим отладки?">
+      <button class="secondary">{{if .DebugOn}}Выключить режим отладки{{else}}Включить режим отладки{{end}}</button>
+    </form>
+    {{end}}
+    <a class="btn" href="{{base}}server/debug.zip" download>{{icon "download"}}Скачать отладочный архив</a>
+  </div>
+  <details class="fold small-fold">
+    <summary><span>Что в архиве</span>{{icon "chevron"}}</summary>
+    <ul class="evidence">
+      <li>Журналы панели и ядра за последние сутки (в режиме отладки — подробные: каждый хендшейк, попытка соединения, ответ сайта, работа fallback, команды панели).</li>
+      <li>Состояние интерфейса и счётчики ядра, стадии и журнал соединений каждого клиента, настройки сервера, fallback, список заблокированного, система, что ещё слушает на IP.</li>
+      <li>Конфиг сервера без ключей. Ключей в архиве нет, публичные адреса клиентов замаскированы (a.b.x.x).</li>
+      <li>Режим отладки пишет больше в журнал; после диагностики его лучше выключить.</li>
+    </ul>
+  </details>
+</section>
+
 {{with .BlockList}}
 <section class="card" id="blocklist">
   <h2>Список заблокированных сайтов</h2>

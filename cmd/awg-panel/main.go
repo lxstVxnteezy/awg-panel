@@ -155,6 +155,7 @@ func serve(args []string) error {
 		return err
 	}
 	ui.PublicURL = cfg.PublicURL
+	ui.Version = version
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -167,6 +168,10 @@ func serve(args []string) error {
 	}
 	go p.CollectStats(ctx, interval)
 	go p.KeepBlockList(ctx)
+	if d, ok := p.Core.(panel.DebugCore); ok && d.DebugLog() {
+		awg.Verbose.Store(true) // the debug mode survives a restart
+		log.Printf("debug mode: verbose log of the panel and the core")
+	}
 	if cfg.ProbePort > 0 {
 		go probe.New(st, cfg.ProbePort).Run(ctx, p.ServerTunnelAddr)
 	}

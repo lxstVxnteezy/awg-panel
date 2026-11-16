@@ -9,11 +9,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lxstVxnteezy/awg-panel/internal/store"
@@ -27,12 +29,20 @@ type Runner interface {
 // ExecRunner runs real commands.
 type ExecRunner struct{}
 
+// Verbose logs every command the panel runs (name, arguments, time,
+// error; never the output, which can hold keys): the debug mode.
+var Verbose atomic.Bool
+
 func (ExecRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
+	start := time.Now()
 	err := cmd.Run()
+	if Verbose.Load() && name != "journalctl" {
+		log.Printf("debug: run %s %s: %v, %d bytes out, %v", name, strings.Join(args, " "), err, out.Len(), time.Since(start).Round(time.Millisecond))
+	}
 	if err != nil {
 		return out.String(), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(out.String()))
 	}

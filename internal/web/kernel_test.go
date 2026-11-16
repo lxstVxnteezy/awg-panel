@@ -1,6 +1,8 @@
 package web
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -190,5 +192,52 @@ func TestBlockListForForkClients(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 404 {
 		t.Fatalf("list with a wrong token: %d", res.StatusCode)
+	}
+}
+
+// The debug archive holds what a developer needs and no keys.
+func TestDebugArchive(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	setup := url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"dns": {"1.1.1.1"}, "mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}
+	e.post(t, "setup", setup).Body.Close()
+	e.post(t, "clients", url.Values{"name": {"phone"}}).Body.Close()
+	c, _ := e.st.Client(context.Background(), 1)
+	if _, page := e.get(t, "server"); !strings.Contains(page, "server/debug.zip") {
+		t.Fatal("no debug archive on the server page")
+	}
+
+	res, raw := e.get(t, "server/debug.zip")
+	if res.StatusCode != 200 {
+		t.Fatalf("debug.zip: %d", res.StatusCode)
+	}
+	zr, err := zip.NewReader(bytes.NewReader([]byte(raw)), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, _ := e.st.Server(context.Background())
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, _ := f.Open()
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		files[f.Name] = string(b)
+		for _, secret := range []string{sv.Keys.Private, c.Keys.Private, c.PSK, sv.Obf.HeaderProtectionKey} {
+			if secret != "" && strings.Contains(string(b), secret) {
+				t.Fatalf("%s leaks a key", f.Name)
+			}
+		}
+	}
+	for _, name := range []string{"README.txt", "server.conf", "settings.json", "clients.txt"} {
+		if files[name] == "" {
+			t.Errorf("%s missing from the archive (have %v)", name, len(files))
+		}
+	}
+	if !strings.Contains(files["clients.txt"], "phone") || !strings.Contains(files["server.conf"], "PrivateKey = <скрыт>") {
+		t.Fatalf("clients or masked server config missing:\n%s\n%s", files["clients.txt"], files["server.conf"])
+	}
+	if _, audit := e.get(t, "audit"); !strings.Contains(audit, "Скачивание отладочного архива") {
+		t.Fatal("archive download not in the audit log")
 	}
 }

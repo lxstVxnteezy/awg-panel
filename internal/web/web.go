@@ -58,6 +58,8 @@ type Server struct {
 	// https://vpn.example.com (Caddy on 443, install.sh --domain). Empty:
 	// the host the admin reached the panel by.
 	PublicURL string
+	// Version is the panel's version, for the debug archive.
+	Version string
 }
 
 // New builds the UI. basePath is the secret path the panel lives under.
@@ -133,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+b+"server", s.auth(s.updateServer))
 	mux.HandleFunc("POST "+b+"server/{action}", s.auth(s.serverAction))
 	mux.HandleFunc("GET "+b+"server/backup.db", s.auth(s.downloadBackup))
+	mux.HandleFunc("GET "+b+"server/debug.zip", s.auth(s.downloadDebug))
 	mux.HandleFunc("GET "+b+"diagnostics", s.auth(s.diagnosticsPage))
 	mux.HandleFunc("GET "+b+"audit", s.auth(s.auditPage))
 	mux.HandleFunc("GET "+b+"account", s.auth(s.accountPage))
@@ -516,6 +519,8 @@ type serverPageData struct {
 	HeaderLoss   string              // "0.35 %" when wide H ranges drop packets (old databases); "" otherwise
 	Junk         junkView
 	BlockList    panel.BlockList
+	DebugOn      bool // the core and the panel log verbosely
+	DebugKnown   bool // the core can tell (systemd)
 }
 
 // junkView is the junk block of the server page.
@@ -625,6 +630,7 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 	d.EndpointIsIP = ipErr == nil
 	// a share this size is what the generator's narrow ranges give at most
 	d.BlockList = s.p.BlockList(r.Context())
+	d.DebugOn, d.DebugKnown = s.p.DebugLogOn()
 	d.Junk = junkView{Jc: sv.Obf.JunkCount(), Jmin: sv.Obf.Jmin, Jmax: sv.Obf.Jmax, Set: sv.Obf.JunkSet,
 		IPackets: sv.Obf.Level.HasIPackets(), Level10: sv.Obf.Level == gen.Level10,
 		MaxJc: gen.MaxJunkCount, MaxSize: gen.MaxJunkSize}
@@ -709,6 +715,14 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 		if reset {
 			ok = "Junk возвращён по умолчанию. Клиенты получат его со следующим конфигом."
 		}
+	case "debug-on", "debug-off":
+		on := r.PathValue("action") == "debug-on"
+		action = "Режим отладки"
+		err = s.p.SetDebugLog(ctx, on)
+		ok = "Режим отладки выключен."
+		if on {
+			ok = "Режим отладки включён: ядро и панель пишут подробный лог. Интерфейс перезапущен. Воспроизведите проблему и скачайте отладочный архив."
+		}
 	case "blocklist":
 		action = "Обновление списка заблокированных сайтов"
 		if r.PostFormValue("refresh") != "" {
@@ -738,6 +752,24 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.redirect(w, r, "server", flash{OK: ok})
+}
+
+// downloadDebug sends the debug archive: logs, states and settings, no
+// keys, client addresses masked.
+func (s *Server) downloadDebug(w http.ResponseWriter, r *http.Request) {
+	var sent bool
+	defer func() {
+		s.recordAdminAction(r, adminID(r), "Скачивание отладочного архива", 0, sent)
+	}()
+	b, err := s.p.DebugBundle(r.Context(), s.Version)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="awg-debug-%s.zip"`, s.now().Format("20060102-150405")))
+	_, err = w.Write(b)
+	sent = err == nil
 }
 
 // downloadBackup sends a consistent copy of the database: every key of the
