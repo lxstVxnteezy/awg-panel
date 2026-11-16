@@ -274,6 +274,35 @@ func (o *Obfuscation) KeepJunk(old Obfuscation) {
 	}
 }
 
+// quicDatagram is the size of a Chrome QUIC datagram from the client: its
+// bulk packets are all exactly this size.
+const quicDatagram = 1250
+
+// ClientMSS is the TCP MSS the server announces to its clients when the
+// disguise is QUIC (levels with I-packets), 0 otherwise. A full TCP segment
+// from a client then becomes a datagram of at most quicDatagram bytes
+// (inner IPv4 and TCP headers, 32 bytes of transport header and tag, S4),
+// like Chrome's, instead of MTU + 32 + S4 (1334 at MTU 1280): the bench
+// measured every bulk datagram of the tunnel at 1334 against Chrome's 1250.
+// The client's MTU stays as it is (below 1280 would turn IPv6 off on the
+// interface); UDP inside the tunnel is not covered.
+func (o Obfuscation) ClientMSS() int {
+	if !o.Level.HasIPackets() {
+		return 0
+	}
+	return quicDatagram - 32 - o.S4 - 40
+}
+
+// MSSRule is the iptables rules (op -I or -D) that lower the MSS in SYNs
+// sent to the clients (%i, the interface awg-quick substitutes) to mss:
+// FORWARD for sites on the internet, OUTPUT for the server's own services
+// (the long transfer test). They never raise one: a server announcing
+// less keeps its value.
+func MSSRule(op string, mss int) string {
+	rule := "iptables -t mangle %s %s -o %%i -p tcp --tcp-flags SYN,RST SYN -m tcpmss --mss %d:65535 -j TCPMSS --set-mss %d"
+	return fmt.Sprintf(rule, op, "FORWARD", mss+1, mss) + "; " + fmt.Sprintf(rule, op, "OUTPUT", mss+1, mss)
+}
+
 // KernelChainBudget is how many netlink bytes I1-I5 may take together in
 // a config for the Linux kernel module (awg-quick with the module, Keenetic,
 // OpenWRT and other routers). The module gets the whole device in one

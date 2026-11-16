@@ -107,9 +107,15 @@ up() {
 			ethtool -K $i gso off tso off gro off tx-udp-segmentation off rx-gro-list off rx-udp-gro-forwarding off >/dev/null 2>&1 || true; done'
 	done
 
-	log "server: fork core, AWG on 10.99.2.10:443"
-	x server bash -c 'mkdir -p /etc/amnezia/amneziawg && cp /mnt/bench/server.conf /etc/amnezia/amneziawg/awg0.conf && chmod 600 /etc/amnezia/amneziawg/awg0.conf
-		WG_QUICK_USERSPACE_IMPLEMENTATION=/mnt/bench/amneziawg-go-fork awg-quick up awg0 >/dev/null 2>&1'
+	# what install.sh --domain sets up: everything that is not AWG (the
+	# clients' QUIC Initials, probes) goes to the HTTP/3 site, whose answer
+	# leaves from the AWG port. BENCH_FALLBACK=off for the bare server.
+	local fallback=${BENCH_FALLBACK:-10.99.2.20:443}
+	[ "$fallback" = off ] && fallback=
+	FALLBACK_INFO=${fallback:-off}
+	log "server: fork core, AWG on 10.99.2.10:443, fallback ${FALLBACK_INFO}"
+	x server bash -c "mkdir -p /etc/amnezia/amneziawg && cp /mnt/bench/server.conf /etc/amnezia/amneziawg/awg0.conf && chmod 600 /etc/amnezia/amneziawg/awg0.conf
+		AWG_FALLBACK='$fallback' WG_QUICK_USERSPACE_IMPLEMENTATION=/mnt/bench/amneziawg-go-fork awg-quick up awg0 >/dev/null 2>&1"
 	# what the clients fetch through the tunnel
 	docker exec -d "$P-server" python3 /mnt/bench/sink.py 10.66.66.1 8000 /mnt/bench/www
 	for k in official fork; do
@@ -317,7 +323,7 @@ matrix() {
 			run_case "$k" "$c" | tee -a "$OUT/results.json" >&2
 		done
 	done
-	python3 "$BENCH/report.py" matrix "$OUT/results.json" "fork $FORK_REV, panel $PANEL_REV" >"$OUT/results.md"
+	python3 "$BENCH/report.py" matrix "$OUT/results.json" "fork $FORK_REV, panel $PANEL_REV, fallback $FALLBACK_INFO" >"$OUT/results.md"
 	log "results: $OUT/results.md"
 	cat "$OUT/results.md"
 }
@@ -409,7 +415,7 @@ capture() { # rounds
 		log "round $r done"
 	done
 	clear_net
-	echo "fork $FORK_REV, panel $PANEL_REV; $rounds rounds; 20 ms each way" >"$OUT/flows/BUILD"
+	echo "fork $FORK_REV, panel $PANEL_REV; $rounds rounds; 20 ms each way; fallback $FALLBACK_INFO" >"$OUT/flows/BUILD"
 	log "flows in $OUT/flows; classify: python3 $BENCH/classify.py $OUT/flows"
 }
 

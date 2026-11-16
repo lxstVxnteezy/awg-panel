@@ -79,7 +79,11 @@ func run(out, endpoint, sni string, level gen.Level, jc int) error {
 	srv := gen.ServerConfig(gen.Server{
 		PrivateKey: sk.Private, Address: netip.PrefixFrom(srvAddr, 24), ListenPort: int(ap.Port()), MTU: 1280, Obf: obf,
 	}, peers)
-	// no NAT to the internet on the bench
+	// no NAT to the internet on the bench; the MSS rule stays
 	srv = regexp.MustCompile(`(?m)^Post(Up|Down) = .*\n`).ReplaceAllString(srv, "")
+	if mss := obf.ClientMSS(); mss > 0 {
+		srv = regexp.MustCompile(`(?m)^(MTU = .*\n)`).ReplaceAllString(srv,
+			"${1}PostUp = "+gen.MSSRule("-I", mss)+"\nPostDown = "+gen.MSSRule("-D", mss)+"\n")
+	}
 	return os.WriteFile(filepath.Join(out, "server.conf"), []byte(srv), 0o600)
 }
