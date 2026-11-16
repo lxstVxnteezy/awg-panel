@@ -164,8 +164,10 @@ func grease(used map[uint16]bool) uint16 {
 // clientHello returns a TLS 1.3 ClientHello handshake message for QUIC,
 // shaped like the one current Chrome sends over HTTP/3: GREASE, hybrid
 // post-quantum key share (X25519MLKEM768), certificate compression,
-// ALPS and a shuffled extension order.
-func clientHello(sni string, scid []byte) ([]byte, error) {
+// ALPS and a shuffled extension order. classic leaves the post-quantum
+// share out, as Chrome before 124 and many other QUIC stacks do; the
+// ClientHello then fits one Initial datagram.
+func clientHello(sni string, scid []byte, classic bool) ([]byte, error) {
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, err
@@ -208,8 +210,10 @@ func clientHello(sni string, scid []byte) ([]byte, error) {
 		var shares []byte
 		shares = append(shares, u16(greaseGroup)...)
 		shares = appendU16Prefixed(shares, []byte{0})
-		shares = append(shares, u16(0x11ec)...) // X25519MLKEM768
-		shares = appendU16Prefixed(shares, append(dk.EncapsulationKey().Bytes(), pub...))
+		if !classic {
+			shares = append(shares, u16(0x11ec)...) // X25519MLKEM768
+			shares = appendU16Prefixed(shares, append(dk.EncapsulationKey().Bytes(), pub...))
+		}
 		shares = append(shares, u16(0x001d)...)
 		shares = appendU16Prefixed(shares, pub)
 		return extension(0x0033, appendU16Prefixed(nil, shares))
@@ -232,14 +236,18 @@ func clientHello(sni string, scid []byte) ([]byte, error) {
 		return extension(0x0039, tp)
 	}()
 
+	groups := u16(greaseGroup, 0x11ec, 0x001d, 0x0017, 0x0018)
+	if classic {
+		groups = u16(greaseGroup, 0x001d, 0x0017, 0x0018)
+	}
 	middle := [][]byte{
-		extension(0x000a, appendU16Prefixed(nil, u16(greaseGroup, 0x11ec, 0x001d, 0x0017, 0x0018))),
+		extension(0x000a, appendU16Prefixed(nil, groups)),
 		extension(0x000d, appendU16Prefixed(nil, u16(0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601))),
 		extension(0x0010, appendU16Prefixed(nil, []byte{2, 'h', '3'})),
 		extension(0x002b, append([]byte{4}, u16(greaseVersion, 0x0304)...)),
 		extension(0x002d, []byte{1, 1}),
 		keyShareExt,
-		extension(0x001b, []byte{2, 0x00, 0x02}), // compress_certificate: brotli
+		extension(0x001b, []byte{2, 0x00, 0x02}),                       // compress_certificate: brotli
 		extension(0x44cd, appendU16Prefixed(nil, []byte{2, 'h', '3'})), // application_settings
 		tpExt,
 	}
@@ -294,18 +302,18 @@ const cryptoFrameOverhead = 1 + 2 + 2
 
 // ProbeInitials is a QUIC Initial flight for checking that something
 // answers HTTP/3 (the fallback site behind the VPN port).
-func ProbeInitials(sni string) ([][]byte, error) { return quicInitials(sni) }
+func ProbeInitials(sni string) ([][]byte, error) { return quicInitials(sni, false) }
 
 // quicInitials returns the client Initial datagrams of one connection
 // attempt. The ClientHello with a post-quantum key share does not fit in one
 // datagram, so like Chrome it is split across consecutive Initial packets,
-// each padded to initialDatagram bytes.
-func quicInitials(sni string) ([][]byte, error) {
+// each padded to initialDatagram bytes; a classic one is a single datagram.
+func quicInitials(sni string, classic bool) ([][]byte, error) {
 	dcid := make([]byte, 8)
 	if _, err := rand.Read(dcid); err != nil {
 		return nil, err
 	}
-	hello, err := clientHello(sni, nil)
+	hello, err := clientHello(sni, nil, classic)
 	if err != nil {
 		return nil, err
 	}

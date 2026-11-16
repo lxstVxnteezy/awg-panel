@@ -49,7 +49,7 @@ func run(out, endpoint, sni string, level gen.Level) error {
 		addr     netip.Addr
 		ipackets []string
 	}
-	official, err := gen.IPackets(level, sni)
+	official, err := gen.IPackets(level, sni, false)
 	if err != nil {
 		return err
 	}

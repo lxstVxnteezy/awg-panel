@@ -130,7 +130,7 @@ func pair(t *testing.T, level Level) (srv, cli string, srvAddr, cliAddr netip.Ad
 	if err != nil {
 		t.Fatal(err)
 	}
-	ipk, err := IPackets(level, "vpn.example.com")
+	ipk, err := IPackets(level, "vpn.example.com", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,5 +301,81 @@ func TestLegacyLevels(t *testing.T) {
 		if want && !strings.Contains(l.Describe(), "Уязвим") {
 			t.Errorf("%s: description does not warn: %q", l, l.Describe())
 		}
+	}
+}
+
+// H values stay within signed 32 bits (old Android clients, wg-easy), never
+// overlap, avoid WireGuard's 1-4, and are narrow where the type field is
+// encrypted: with RandomTrailers every byte of width costs packets.
+func TestHeaderRanges(t *testing.T) {
+	for _, level := range Levels {
+		for range 200 {
+			o, err := NewObfuscation(level)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type rng struct{ lo, hi uint64 }
+			var rs []rng
+			for _, h := range []string{o.H1, o.H2, o.H3, o.H4} {
+				lo, hi, ok := parseHeaderRange(h)
+				if !ok {
+					t.Fatalf("%s: H %q does not parse", level, h)
+				}
+				if lo <= 4 || hi > MaxHeader {
+					t.Fatalf("%s: H %q outside 5..%d", level, h, MaxHeader)
+				}
+				if level.HasHeaderProtection() && hi-lo > narrowHeaderWidth {
+					t.Fatalf("%s: H %q wider than %d", level, h, narrowHeaderWidth)
+				}
+				for _, r := range rs {
+					if lo <= r.hi && r.lo <= hi {
+						t.Fatalf("%s: H ranges overlap: %v", level, o)
+					}
+				}
+				rs = append(rs, rng{lo, hi})
+			}
+			if loss := o.HeaderLoss(); loss > 0.00004 {
+				t.Fatalf("%s: new parameters lose %.5f %% of packets", level, loss*100)
+			}
+		}
+	}
+}
+
+// HeaderLoss flags the wide ranges older panels generated on 3.1 and
+// ignores levels without RandomTrailers.
+func TestHeaderLoss(t *testing.T) {
+	old := Obfuscation{Level: Level31, H1: "100000000-110000000", H2: "200000000-210000000", H3: "300000000-310000000", H4: "400000000-410000000"}
+	if loss := old.HeaderLoss(); loss < 0.0069 || loss > 0.0070 {
+		t.Errorf("3 x 10M wide ranges: loss %.4f, want about 0.0070", loss)
+	}
+	old.Level = Level30
+	if old.HeaderLoss() != 0 {
+		t.Error("3.0 has no RandomTrailers and loses nothing")
+	}
+	if (Obfuscation{Level: Level31, H1: "x"}).HeaderLoss() != 0 {
+		t.Error("unparsable H must not raise a warning")
+	}
+}
+
+// The full Chrome-like flight does not fit the kernel module; the compact
+// one does, with the longest SNI a domain can have.
+func TestCompactIPacketsFitKernelModule(t *testing.T) {
+	sni := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + ".example"
+	full, err := IPackets(Level31, sni, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := ChainNetlinkBytes(full); n <= KernelChainBudget {
+		t.Errorf("full flight takes %d bytes: the compact option is not needed any more?", n)
+	}
+	compact, err := IPackets(Level31, sni, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compact) != 1 {
+		t.Fatalf("%d compact I-packets, want 1", len(compact))
+	}
+	if n := ChainNetlinkBytes(compact); n > KernelChainBudget {
+		t.Errorf("compact I-packets take %d netlink bytes, the module takes %d", n, KernelChainBudget)
 	}
 }

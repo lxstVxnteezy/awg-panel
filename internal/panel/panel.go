@@ -366,7 +366,7 @@ func regenIPackets(ctx context.Context, s *store.Store, sv store.Server) error {
 		return err
 	}
 	for _, c := range clients {
-		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI)
+		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI, c.CompactIPackets)
 		if err != nil {
 			return err
 		}
@@ -410,7 +410,7 @@ func (p *Panel) AddClient(ctx context.Context, name string) (int64, error) {
 		if err != nil {
 			return fmt.Errorf("в подсети %s не осталось свободных адресов", subnet)
 		}
-		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI)
+		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI, false)
 		if err != nil {
 			return err
 		}
@@ -448,7 +448,11 @@ func (p *Panel) ReissueClient(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
-		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI)
+		c, err := s.Client(ctx, id)
+		if err != nil {
+			return err
+		}
+		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI, c.CompactIPackets)
 		if err != nil {
 			return err
 		}
@@ -456,10 +460,6 @@ func (p *Panel) ReissueClient(ctx context.Context, id int64) error {
 			return err
 		}
 		// a leaked config may come with a leaked link: replace it too
-		c, err := s.Client(ctx, id)
-		if err != nil {
-			return err
-		}
 		if c.SubToken != "" {
 			return s.SetClientSubToken(ctx, id, store.RandomToken(16))
 		}
@@ -654,6 +654,24 @@ func (p *Panel) SetClientPortRotation(ctx context.Context, id int64, rang string
 	}
 	return p.change(ctx, applyNone, func(s *store.Store) error {
 		return s.SetClientPortRotation(ctx, id, rang)
+	})
+}
+
+// SetClientCompactIPackets switches a client to I-packets that fit the
+// Linux kernel module (on) or back to the full Chrome-like flight (off).
+// The keys stay; the client imports its config again. Only the client's
+// config changes.
+func (p *Panel) SetClientCompactIPackets(ctx context.Context, id int64, compact bool) error {
+	return p.change(ctx, applyNone, func(s *store.Store) error {
+		sv, err := s.Server(ctx)
+		if err != nil {
+			return err
+		}
+		ipk, err := gen.IPackets(sv.Obf.Level, sv.SNI, compact)
+		if err != nil {
+			return err
+		}
+		return s.SetClientCompactIPackets(ctx, id, compact, ipk)
 	})
 }
 

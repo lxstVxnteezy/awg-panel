@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/curve25519"
@@ -87,19 +88,76 @@ const (
 	maxHandshakeAttempts = "15-20"
 )
 
+// MaxHeader is the largest H value the generator writes. Some clients
+// read H1-H4 as signed 32-bit numbers: AmneziaWG for Android before 2.0.2,
+// wg-easy.
+const MaxHeader = 1<<31 - 1
+
+// Widths of H ranges. With header protection (3.0+) the type field is
+// encrypted on the wire, so the width of a range hides nothing there; and
+// with RandomTrailers (3.1) the receiver no longer checks the exact size
+// of handshakes, so it tries every transport packet against H1-H3 and
+// silently drops the ones whose random bytes land inside: a share of
+// about (W1+W2+W3)/2^32 of all traffic. narrowHeaderWidth keeps that
+// below 0.004 %.
+const (
+	narrowHeaderWidth = 50_000
+	wideHeaderMin     = 100_000
+	wideHeaderMax     = 10_000_000
+)
+
+// HeaderLoss is the share of transport packets a receiver with
+// RandomTrailers drops because their bytes fall into the H1-H3 ranges.
+// Zero for levels without RandomTrailers and for unparsable values.
+func (o Obfuscation) HeaderLoss() float64 {
+	if !o.Level.HasTrailersAndCookies() {
+		return 0
+	}
+	var width float64
+	for _, h := range []string{o.H1, o.H2, o.H3} {
+		lo, hi, ok := parseHeaderRange(h)
+		if !ok {
+			return 0
+		}
+		width += float64(hi-lo) + 1
+	}
+	return width / (1 << 32)
+}
+
+func parseHeaderRange(h string) (lo, hi uint64, ok bool) {
+	a, b, isRange := strings.Cut(strings.TrimSpace(h), "-")
+	lo, err := strconv.ParseUint(strings.TrimSpace(a), 10, 32)
+	if err != nil {
+		return 0, 0, false
+	}
+	if !isRange {
+		return lo, lo, true
+	}
+	hi, err = strconv.ParseUint(strings.TrimSpace(b), 10, 32)
+	if err != nil || hi < lo {
+		return 0, 0, false
+	}
+	return lo, hi, true
+}
+
 // headerValues returns four distinct H values that avoid the vanilla
-// WireGuard message types 1-4: ranges for 2.0+, single numbers before.
-func headerValues(ranges bool) [4]string {
+// WireGuard message types 1-4 and stay at or below MaxHeader: ranges for
+// 2.0+ (narrow ones when the type field is encrypted), single numbers
+// before.
+func headerValues(ranges, protected bool) [4]string {
 	type rng struct{ lo, hi uint64 }
 	var picked []rng
 	for len(picked) < 4 {
 		var r rng
 		if ranges {
-			width := uint64(randInt(100_000, 10_000_000))
-			lo := uint64(randInt(1<<20, (1<<32)-1-10_000_000))
+			width := uint64(randInt(wideHeaderMin, wideHeaderMax))
+			if protected {
+				width = uint64(randInt(narrowHeaderWidth/10, narrowHeaderWidth))
+			}
+			lo := uint64(randInt(1<<20, MaxHeader-int(width)))
 			r = rng{lo, lo + width}
 		} else {
-			v := uint64(randInt(5, (1<<31)-1))
+			v := uint64(randInt(5, MaxHeader))
 			r = rng{v, v}
 		}
 		ok := true
@@ -153,7 +211,7 @@ func NewObfuscation(level Level) (Obfuscation, error) {
 		o.S4 = randInt(12, 32) // paid on every data packet, keep it small
 	}
 
-	h := headerValues(level.HasHeaderRanges())
+	h := headerValues(level.HasHeaderRanges(), level.HasHeaderProtection())
 	o.H1, o.H2, o.H3, o.H4 = h[0], h[1], h[2], h[3]
 
 	if level.HasHeaderProtection() {
@@ -178,13 +236,36 @@ func (o Obfuscation) JunkCount() int {
 	return o.Jc
 }
 
+// KernelChainBudget is how many netlink bytes I1-I5 may take together in
+// a config for the Linux kernel module (awg-quick with the module, Keenetic,
+// OpenWRT and other routers). The module gets the whole device in one
+// netlink message of a page; when I1-I5 do not fit, awg-quick still brings
+// the interface up, `awg show` prints "Message too long" and the tunnel
+// carries nothing. About 3.4 KB are left for I1-I5; this keeps a margin.
+const KernelChainBudget = 3200
+
+// ChainNetlinkBytes is what I-packets cost in that netlink message: an
+// attribute header, the string with its NUL, padding to 4 bytes.
+func ChainNetlinkBytes(ipackets []string) int {
+	n := 0
+	for _, p := range ipackets {
+		if p != "" {
+			n += 4 + (len(p)+1+3)/4*4
+		}
+	}
+	return n
+}
+
 // IPackets returns a client's own I1..In: QUIC Initial datagrams with a
 // ClientHello for sni (none when empty). Nil for levels without I-packets.
-func IPackets(level Level, sni string) ([]string, error) {
+// A compact set is one datagram with a classic ClientHello (no post-quantum
+// key share); it fits KernelChainBudget, the full Chrome-like flight of two
+// datagrams does not.
+func IPackets(level Level, sni string, compact bool) ([]string, error) {
 	if !level.HasIPackets() {
 		return nil, nil
 	}
-	initials, err := quicInitials(sni)
+	initials, err := quicInitials(sni, compact)
 	if err != nil {
 		return nil, err
 	}

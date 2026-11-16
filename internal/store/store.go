@@ -134,6 +134,8 @@ CREATE TABLE IF NOT EXISTS clients (
 	CREATE INDEX stage_changes_client_at ON stage_changes(client_id, at);`,
 	// 10: tunnel-only split tunneling for clients on the fork
 	`ALTER TABLE clients ADD COLUMN tunnel_domains TEXT NOT NULL DEFAULT '';`,
+	// 11: one-datagram I-packets for routers and the Linux kernel module
+	`ALTER TABLE clients ADD COLUMN compact_ipackets INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {
@@ -424,17 +426,21 @@ type Client struct {
 	TunnelDomains string
 	// SubToken is the secret of the client's subscription link; "" = no link.
 	SubToken string
+	// CompactIPackets: the client runs the Linux kernel module (a router,
+	// awg-quick with the module), which takes only a short I1-I5 chain, so
+	// its I-packets are one classic QUIC Initial (gen.KernelChainBudget).
+	CompactIPackets bool
 }
 
 const clientCols = `id, name, private_key, public_key, psk, address, ipackets, enabled, created_at,
-	rx_total, tx_total, last_handshake, endpoint, port_rotation, sub_token, direct_domains, tunnel_domains`
+	rx_total, tx_total, last_handshake, endpoint, port_rotation, sub_token, direct_domains, tunnel_domains, compact_ipackets`
 
 func scanClient(row interface{ Scan(...any) error }) (Client, error) {
 	var c Client
 	var addr, ipk string
 	var created, hs int64
 	err := row.Scan(&c.ID, &c.Name, &c.Keys.Private, &c.Keys.Public, &c.PSK, &addr, &ipk, &c.Enabled,
-		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation, &c.SubToken, &c.DirectDomains, &c.TunnelDomains)
+		&created, &c.RxTotal, &c.TxTotal, &hs, &c.Endpoint, &c.PortRotation, &c.SubToken, &c.DirectDomains, &c.TunnelDomains, &c.CompactIPackets)
 	if err != nil {
 		return c, err
 	}
@@ -513,6 +519,16 @@ func (s *Store) AddClient(ctx context.Context, c Client) (int64, error) {
 
 func (s *Store) SetClientEnabled(ctx context.Context, id int64, enabled bool) error {
 	return s.exec1(ctx, `UPDATE clients SET enabled = ? WHERE id = ?`, enabled, id)
+}
+
+// SetClientCompactIPackets marks a client as running the kernel module and
+// stores the I-packets made for that.
+func (s *Store) SetClientCompactIPackets(ctx context.Context, id int64, compact bool, ipackets []string) error {
+	ipk, err := json.Marshal(ipackets)
+	if err != nil {
+		return err
+	}
+	return s.exec1(ctx, `UPDATE clients SET compact_ipackets = ?, ipackets = ? WHERE id = ?`, compact, string(ipk), id)
 }
 
 func (s *Store) SetClientIPackets(ctx context.Context, id int64, ipackets []string) error {
