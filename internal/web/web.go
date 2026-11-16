@@ -148,7 +148,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+sb+"c/{token}", s.subscription)
 	mux.HandleFunc("GET "+sb+"c/{token}/config", s.subscriptionConfig)
 	mux.HandleFunc("GET "+sb+"c/{token}/qr.png", s.subscriptionQR)
-	mux.HandleFunc("GET "+sb+"c/{token}/blocked.lst", s.subscriptionList)
+	mux.HandleFunc("GET "+sb+"c/{token}/{list}", s.subscriptionList)
 
 	return securityHeaders(s.sameOrigin(mux))
 }
@@ -728,9 +728,13 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 		if r.PostFormValue("refresh") != "" {
 			err = s.p.RefreshBlockList(ctx)
 		} else {
-			err = s.p.SetBlockListURL(ctx, r.PostFormValue("url"))
+			f := r.PostFormValue
+			err = s.p.SetListSettings(ctx, panel.ListSettings{URL: f("url"), GeoSiteURL: f("geosite_url"), GeoIPURL: f("geoip_url"),
+				BlockedSites: f("blocked_sites"), BlockedIPs: f("blocked_ips"), DirectSites: f("direct_sites"), DirectIPs: f("direct_ips")})
 		}
-		ok = fmt.Sprintf("Список обновлён: %d доменов. Клиенты на форке получат его сами.", len(s.p.BlockList(ctx).Names))
+		b := s.p.BlockList(ctx)
+		ok = fmt.Sprintf("Списки обновлены: заблокированное — %d правил и %d сетей, российское — %d правил и %d сетей. Клиенты на форке получат их сами.",
+			len(b.Names), len(b.Nets), len(b.Direct), len(b.DirectNets))
 	case "regenerate":
 		action = "Обновление параметров обфускации"
 		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."
@@ -1272,7 +1276,7 @@ func (s *Server) withBlockList(r *http.Request, c store.Client, conf string) str
 	if c.SubToken == "" {
 		return conf
 	}
-	u := s.subURL(r, c.SubToken) + "/blocked.lst"
+	u := s.subURL(r, c.SubToken)
 	if loopbackURL(u) {
 		return conf
 	}
@@ -1282,19 +1286,27 @@ func (s *Server) withBlockList(r *http.Request, c store.Client, conf string) str
 // subscriptionList serves the list of blocked sites to a client with a
 // valid link; the app fetches it itself and keeps it current.
 func (s *Server) subscriptionList(w http.ResponseWriter, r *http.Request) {
+	if l := r.PathValue("list"); l != "blocked.lst" && l != "direct.lst" {
+		http.NotFound(w, r)
+		return
+	}
 	if _, _, err := s.p.SubConfig(r.Context(), r.PathValue("token")); err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	b := s.p.BlockList(r.Context())
-	if len(b.Names) == 0 {
+	text := panel.ListText(b.Names, nil) // its networks are routes in the config
+	if r.PathValue("list") == "direct.lst" {
+		text = panel.ListText(b.Direct, b.DirectNets)
+	}
+	if text == "" {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex")
-	io.WriteString(w, strings.Join(b.Names, "\n")+"\n")
+	io.WriteString(w, text)
 }
 
 func (s *Server) subscription(w http.ResponseWriter, r *http.Request) {

@@ -154,7 +154,8 @@ func TestBlockListForForkClients(t *testing.T) {
 	e.post(t, "setup", setup).Body.Close()
 	e.post(t, "clients", url.Values{"name": {"phone"}}).Body.Close()
 
-	if b := body(e.post(t, "server/blocklist", url.Values{"url": {src.URL + "/list"}})); !strings.Contains(b, "Список обновлён: 2 доменов") {
+	lists := url.Values{"url": {src.URL + "/list"}, "geosite_url": {"-"}, "geoip_url": {"-"}}
+	if b := body(e.post(t, "server/blocklist", lists)); !strings.Contains(b, "заблокированное — 2 правил") {
 		t.Fatalf("set list: %s", firstMsg(b))
 	}
 	// not on the fork, not in tunnel-only mode: nothing
@@ -185,8 +186,16 @@ func TestBlockListForForkClients(t *testing.T) {
 	}
 	got, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != 200 || string(got) != "youtube.com\nrutracker.org\n" {
+	if res.StatusCode != 200 || string(got) != "rutracker.org\nyoutube.com\n" {
 		t.Fatalf("list: %d %q", res.StatusCode, got)
+	}
+	// the direct list is empty with geosite/geoip off; other names are not lists
+	for _, name := range []string{"direct.lst", "anything.lst"} {
+		res, _ = anon.Get(e.srv.URL + strings.Replace(listPath, "blocked.lst", name, 1))
+		res.Body.Close()
+		if res.StatusCode != 404 {
+			t.Fatalf("%s: %d, want 404", name, res.StatusCode)
+		}
 	}
 	res, _ = anon.Get(e.srv.URL + strings.Replace(listPath, c.SubToken, "wrong-token", 1))
 	res.Body.Close()

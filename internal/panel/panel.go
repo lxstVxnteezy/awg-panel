@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -65,7 +66,8 @@ type Panel struct {
 	Alerts AlertSender
 	// HTTP fetches the list of blocked sites; nil = http.DefaultClient.
 	HTTP   *http.Client
-	mu     sync.Mutex // serializes config changes
+	lists  atomic.Pointer[BlockList] // the ready lists, cached (blocklist.go)
+	mu     sync.Mutex                // serializes config changes
 	stages stageLog
 	alarm  alarmState
 }
