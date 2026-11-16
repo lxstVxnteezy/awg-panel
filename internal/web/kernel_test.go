@@ -2,6 +2,9 @@ package web
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -130,5 +133,62 @@ func TestJunkSettings(t *testing.T) {
 	}
 	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "Jc = 0\n") {
 		t.Fatal("reset did not bring back Jc = 0")
+	}
+}
+
+// The panel fetches the list of blocked sites, serves it behind a
+// client's subscription link and names it in the config of a fork client
+// that takes the ready list.
+func TestBlockListForForkClients(t *testing.T) {
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("youtube.com\nrutracker.org\n.ua\n"))
+	}))
+	defer src.Close()
+	e := newEnv(t)
+	e.ui.PublicURL = "https://vpn.example.com"
+	e.login(t)
+	setup := url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"dns": {"1.1.1.1"}, "mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}
+	e.post(t, "setup", setup).Body.Close()
+	e.post(t, "clients", url.Values{"name": {"phone"}}).Body.Close()
+
+	if b := body(e.post(t, "server/blocklist", url.Values{"url": {src.URL + "/list"}})); !strings.Contains(b, "Список обновлён: 2 доменов") {
+		t.Fatalf("set list: %s", firstMsg(b))
+	}
+	// not on the fork, not in tunnel-only mode: nothing
+	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "list:") {
+		t.Fatal("list in the config of an official app")
+	}
+	e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "split": {"tunnel"}, "split_preset": {"on"}}).Body.Close()
+	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "list:") {
+		t.Fatal("list without a subscription link the phone could fetch it from")
+	}
+	e.post(t, "clients/1/sub-new", url.Values{}).Body.Close()
+	c, err := e.st.Client(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, conf := e.get(t, "clients/1/config")
+	_, after, ok := strings.Cut(conf, "list:https://vpn.example.com")
+	listPath, _, _ := strings.Cut(after, "\n")
+	if !ok || !strings.HasSuffix(listPath, "/c/"+c.SubToken+"/blocked.lst") {
+		t.Fatalf("config lacks the list behind the subscription link:\n%s", conf)
+	}
+
+	// the list behind the link, without a panel login
+	anon := &http.Client{}
+	res, err := anon.Get(e.srv.URL + listPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || string(got) != "youtube.com\nrutracker.org\n" {
+		t.Fatalf("list: %d %q", res.StatusCode, got)
+	}
+	res, _ = anon.Get(e.srv.URL + strings.Replace(listPath, c.SubToken, "wrong-token", 1))
+	res.Body.Close()
+	if res.StatusCode != 404 {
+		t.Fatalf("list with a wrong token: %d", res.StatusCode)
 	}
 }

@@ -166,6 +166,7 @@ func serve(args []string) error {
 		log.Printf("bringing the restored interface up: %v", err)
 	}
 	go p.CollectStats(ctx, interval)
+	go p.KeepBlockList(ctx)
 	if cfg.ProbePort > 0 {
 		go probe.New(st, cfg.ProbePort).Run(ctx, p.ServerTunnelAddr)
 	}

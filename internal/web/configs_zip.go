@@ -32,7 +32,7 @@ func (s *Server) configsZip(w http.ResponseWriter, r *http.Request) {
 		if !c.Enabled {
 			continue
 		}
-		_, conf, err := s.p.ClientConfig(ctx, c.ID)
+		_, conf, err := s.clientConf(r, c.ID)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

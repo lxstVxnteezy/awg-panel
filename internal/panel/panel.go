@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ type Panel struct {
 	Probe Prober
 	// Alerts sends the alarm out of the panel; nil = the real sender.
 	Alerts AlertSender
+	// HTTP fetches the list of blocked sites; nil = http.DefaultClient.
+	HTTP   *http.Client
 	mu     sync.Mutex // serializes config changes
 	stages stageLog
 	alarm  alarmState
