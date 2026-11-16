@@ -47,6 +47,50 @@ def matrix(path, builds):
     print("\n".join(out))
 
 
+LABELS["rtt40"] = "RTT 40 мс (20 мс в каждую сторону)"
+
+
+def speed(path, builds):
+    """Medians of the repeats per condition, server core and client core:
+    connect time, download and upload speed, CPU of the cores per 100 MB
+    moved (20 MB down + 10 MB up a repeat)."""
+    import statistics
+
+    rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+    groups = {}
+    for r in rows:
+        groups.setdefault((r["condition"], r["server"], r["client"]), []).append(r)
+
+    def med(rs, key):
+        v = [float(r[key]) for r in rs if r[key] not in ("-", "")]
+        if not v:
+            return "-"
+        spread = f" ({min(v):.0f}–{max(v):.0f})" if len(v) > 1 and key.endswith("mbps") else ""
+        return f"{statistics.median(v):.1f}" + spread
+
+    def cpu(rs, key):
+        v = [float(r[key]) for r in rs if r["down_mbps"] != "-" and r["up_mbps"] != "-"]
+        return f"{statistics.median(v) / 30 * 100:.2f}" if v else "-"
+
+    out = [
+        "# Стенд: скорость и процессор",
+        "",
+        f"Сборки: {builds}. Конфиги из генератора панели (уровень 3.1). Каждая строка — медиана повторов (в скобках — разброс): подключение, скачивание 20 МБ и отдача 10 МБ через туннель, процессорное время ядра на 100 МБ трафика.",
+        "Это эмуляция в Docker на одной машине: абсолютные числа зависят от процессора хоста, сравнивать имеет смысл строки между собой.",
+        "",
+        "| Условие | Сервер | Клиент | Повторов | Подключение, с | Скачивание, Мбит/с | Отдача, Мбит/с | CPU сервера, с/100 МБ | CPU клиента, с/100 МБ |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for (c, s, k), rs in groups.items():
+        out.append(
+            f"| {LABELS.get(c, c)} | {s} | {k} | {len(rs)} | {med(rs, 'connect_s')} | {med(rs, 'down_mbps')} | {med(rs, 'up_mbps')} "
+            f"| {cpu(rs, 'server_cpu_s')} | {cpu(rs, 'client_cpu_s')} |"
+        )
+    print("\n".join(out))
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "matrix":
         matrix(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "speed":
+        speed(sys.argv[2], sys.argv[3])

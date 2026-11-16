@@ -5,6 +5,7 @@
 #
 #   test/bench/bench.sh matrix [condition...]   bad networks x {official, fork} client
 #   test/bench/bench.sh capture [rounds]        flows for the classifier: HTTP/3 (Chromium -> Caddy) and the tunnel
+#   test/bench/bench.sh speed [repeats]         speed and CPU: server {official, fork} x client {official, fork}
 #   test/bench/bench.sh down                    remove the containers and networks
 #
 # Results go to test/bench/out/<time>/ (results.md, results.json, pcaps).
@@ -164,6 +165,7 @@ apply() { # condition
 	# 1500 (a veth drops bigger frames silently, which no router does);
 	# the routes have 1300, so the router answers DF packets with ICMP
 	# "fragmentation needed" and fragments the others
+	rtt40) impair_both -delay 20ms ;;
 	mtu1300)
 		x router ip route replace 10.99.1.0/24 dev "$CLI_IF" mtu lock 1300
 		x router ip route replace 10.99.2.0/24 dev "$SRV_IF" mtu lock 1300
@@ -193,7 +195,7 @@ wait_ping() {
 	local start now
 	start=$(date +%s.%N)
 	while :; do
-		if x "cli-$1" ping -c 1 -W 1 10.66.66.1 >/dev/null 2>&1; then
+		if x "cli-$1" ping -c 1 -W 0.25 10.66.66.1 >/dev/null 2>&1; then
 			now=$(date +%s.%N)
 			awk -v a="$start" -v b="$now" 'BEGIN{printf "%.1f", b-a}'
 			return
@@ -419,8 +421,71 @@ capture() { # rounds
 	log "flows in $OUT/flows; classify: python3 $BENCH/classify.py $OUT/flows"
 }
 
+# ---- speed ----
+
+# server_core official|fork: the server's interface on that core (the
+# fallback stays configured; the official core ignores it)
+server_core() {
+	x server bash -c "awg-quick down awg0 >/dev/null 2>&1; AWG_FALLBACK='${FALLBACK_TARGET:-}' WG_QUICK_USERSPACE_IMPLEMENTATION=/mnt/bench/amneziawg-go-$1 awg-quick up awg0 >/dev/null 2>&1"
+}
+
+# cpu container pattern: CPU seconds used so far by the core process
+cpu() {
+	# summed over every process of the core (the daemonized core and its
+	# parent, whatever pgrep finds); /proc/<pid>/stat counts all threads
+	x "$1" bash -c 'hz=$(getconf CLK_TCK); t=0; for pid in $(pgrep -f "'"$2"'"); do
+		v=$(awk "{print \$14+\$15}" /proc/$pid/stat 2>/dev/null || echo 0); t=$((t + ${v:-0})); done
+		awk -v t=$t -v hz=$hz "BEGIN{printf \"%.3f\", t/hz}"'
+}
+
+# speed_case condition server client -> one JSON line
+speed_case() {
+	local c=$1 s=$2 k=$3 connect down="-" upl="-" r
+	client_down "$k"
+	client_up "$k"
+	connect=$(wait_ping "$k" 30)
+	local s0 c0 s1 c1
+	s0=$(cpu server "[a]mneziawg-go-"); c0=$(cpu "cli-$k" "[a]mneziawg-go-$k")
+	if [ "$connect" != "-" ]; then
+		down=$(fetch "$k" 20m)
+		r=$(x "cli-$k" curl -s -o /dev/null --max-time 120 -w '%{http_code} %{speed_upload}' --data-binary @/mnt/bench/up/10m "http://10.66.66.1:8000/upload" 2>/dev/null || true)
+		case "$r" in 200\ *) upl=$(awk -v v="${r#200 }" 'BEGIN{printf "%.1f", v*8/1e6}') ;; esac
+	fi
+	s1=$(cpu server "[a]mneziawg-go-"); c1=$(cpu "cli-$k" "[a]mneziawg-go-$k")
+	client_down "$k"
+	printf '{"condition":"%s","server":"%s","client":"%s","connect_s":"%s","down_mbps":"%s","up_mbps":"%s","server_cpu_s":%s,"client_cpu_s":%s}\n' \
+		"$c" "$s" "$k" "$connect" "$down" "$upl" "$(awk -v a="$s0" -v b="$s1" 'BEGIN{printf "%.3f", b-a}')" "$(awk -v a="$c0" -v b="$c1" 'BEGIN{printf "%.3f", b-a}')"
+}
+
+speed() { # repeats
+	local n=${1:-5} c s k i
+	build
+	up
+	caddy_up
+	FALLBACK_TARGET=${BENCH_FALLBACK:-10.99.2.20:443}
+	[ "$FALLBACK_TARGET" = off ] && FALLBACK_TARGET=
+	log "speed: $n repeats of 20 MB down and 10 MB up; servers and clients official and fork"
+	: >"$OUT/speed.json"
+	for c in baseline rtt40 loss5; do
+		for s in official fork; do
+			server_core "$s"
+			for k in official fork; do
+				apply "$c"
+				for i in $(seq 1 "$n"); do
+					speed_case "$c" "$s" "$k" | tee -a "$OUT/speed.json" >&2
+				done
+				clear_net
+			done
+		done
+		log "$c done"
+	done
+	python3 "$BENCH/report.py" speed "$OUT/speed.json" "fork $FORK_REV, panel $PANEL_REV, fallback ${FALLBACK_TARGET:-off}" >"$OUT/speed.md"
+	cat "$OUT/speed.md"
+}
+
 case "${1:-}" in
 matrix) shift; matrix "$@" ;;
+speed) shift; speed "$@" ;;
 capture) shift; capture "$@" ;;
 down) down ;;
 *) sed -n '2,20p' "$0"; exit 2 ;;
