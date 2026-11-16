@@ -132,6 +132,9 @@ func NewObfuscation(level Level) (Obfuscation, error) {
 	o := Obfuscation{Level: level}
 
 	o.Jc = randInt(3, 6)
+	if level.HasIPackets() {
+		o.Jc = 0 // see JunkCount
+	}
 	o.Jmin = randInt(40, 100)
 	o.Jmax = o.Jmin + randInt(100, 500)
 
@@ -160,6 +163,19 @@ func NewObfuscation(level Level) (Obfuscation, error) {
 		o.ContentPaddingAddition = fmt.Sprintf("%d-%d", randInt(4, 12), randInt(40, 64))
 	}
 	return o, nil
+}
+
+// JunkCount is the Jc that goes into configs. With I-packets the flow
+// begins with a QUIC Initial, after which a browser waits for the server;
+// a burst of random datagrams right after the Initial is a tell of its
+// own, and the Initial already hides the handshake that junk was meant
+// to hide (AWG 1.0). Older databases keep their stored Jc, so this is
+// decided here and not only by NewObfuscation.
+func (o Obfuscation) JunkCount() int {
+	if o.Level.HasIPackets() {
+		return 0
+	}
+	return o.Jc
 }
 
 // IPackets returns a client's own I1..In: QUIC Initial datagrams with a

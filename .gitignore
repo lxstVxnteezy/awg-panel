@@ -3,3 +3,5 @@ dist/
 *.db-*
 /awg-panel
 test/demo/
+test/bench/out/
+__pycache__/

@@ -46,11 +46,14 @@ type Client struct {
 	// DirectDomains (fork only) go past the tunnel: the fork answers
 	// their DNS directly and connects to them outside the tunnel.
 	DirectDomains string
+	// TunnelDomains (fork only) are the only sites that go into the
+	// tunnel; the rest bypasses the VPN. Needs DNS.
+	TunnelDomains string
 	Obf           Obfuscation
 }
 
 func (o Obfuscation) interfaceLines(w *strings.Builder, ipackets []string, disableCookies bool) {
-	fmt.Fprintf(w, "Jc = %d\nJmin = %d\nJmax = %d\n", o.Jc, o.Jmin, o.Jmax)
+	fmt.Fprintf(w, "Jc = %d\nJmin = %d\nJmax = %d\n", o.JunkCount(), o.Jmin, o.Jmax)
 	fmt.Fprintf(w, "S1 = %d\nS2 = %d\n", o.S1, o.S2)
 	if o.Level.HasS3S4() {
 		fmt.Fprintf(w, "S3 = %d\nS4 = %d\n", o.S3, o.S4)
@@ -100,12 +103,16 @@ func ServerConfig(s Server, peers []Peer) string {
 		wan = "$(ip -4 route show default | awk '{print $5; exit}')"
 	}
 	// -I, not -A: with ufw/Docker the FORWARD policy is DROP and appended
-	// rules may never be reached. %i is the interface name.
+	// rules may never be reached. %i is the interface name. The VPN port
+	// is let in the same way: with ufw active its INPUT policy drops it,
+	// and a rule that lives with the interface follows a port change and
+	// leaves nothing behind, unlike a "ufw allow".
 	nat := func(op string) string {
-		rules := fmt.Sprintf("iptables %[1]s FORWARD -i %%i -j ACCEPT; "+
+		rules := fmt.Sprintf("iptables %[1]s INPUT -p udp --dport %[4]d -j ACCEPT; "+
+			"iptables %[1]s FORWARD -i %%i -j ACCEPT; "+
 			"iptables %[1]s FORWARD -o %%i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; "+
 			"iptables -t nat %[1]s POSTROUTING -s %[2]s -o %[3]s -j MASQUERADE",
-			op, subnet, wan)
+			op, subnet, wan, s.ListenPort)
 		if s.ProbePort > 0 {
 			rules += fmt.Sprintf("; iptables %s INPUT -i %%i -p tcp --dport %d -j ACCEPT", op, s.ProbePort)
 		}
@@ -138,6 +145,9 @@ func ClientConfig(c Client) string {
 	}
 	if c.DirectDomains != "" {
 		fmt.Fprintf(&w, "DirectDomains = %s\n", c.DirectDomains)
+	}
+	if c.TunnelDomains != "" {
+		fmt.Fprintf(&w, "TunnelDomains = %s\n", c.TunnelDomains)
 	}
 	w.WriteString("\n[Peer]\n")
 	fmt.Fprintf(&w, "PublicKey = %s\n", c.ServerPublicKey)

@@ -58,7 +58,13 @@ type Panel struct {
 	// the pages show and what a new server is saved with; "" = whatever
 	// the database says.
 	Interface string
-	mu        sync.Mutex // serializes config changes
+	// Probe checks that something answers QUIC; nil = a real UDP probe.
+	Probe Prober
+	// Alerts sends the alarm out of the panel; nil = the real sender.
+	Alerts AlertSender
+	mu     sync.Mutex // serializes config changes
+	stages stageLog
+	alarm  alarmState
 }
 
 // InterfaceName is the name of the interface the panel really drives: the
@@ -522,6 +528,17 @@ func NormalizePortRotation(v string) (string, error) {
 // PresetRU is the fork's list of Russian zones and services.
 const PresetRU = "preset:ru"
 
+// PresetBlocked is the fork's list of services blocked or unavailable
+// from Russia (tunnel-only mode).
+const PresetBlocked = "preset:blocked"
+
+// Split tunneling modes of a fork client.
+const (
+	SplitAll    = "all"    // everything through the tunnel
+	SplitDirect = "direct" // DirectDomains bypass the tunnel
+	SplitTunnel = "tunnel" // only TunnelDomains go into the tunnel
+)
+
 // NormalizeDirectDomains checks a domain list for the fork's split
 // tunneling: "preset:ru" and domain names, comma separated.
 func NormalizeDirectDomains(v string) (string, error) {
@@ -532,7 +549,7 @@ func NormalizeDirectDomains(v string) (string, error) {
 		if d == "" || seen[d] {
 			continue
 		}
-		if d != PresetRU {
+		if d != PresetRU && d != PresetBlocked {
 			if strings.ContainsAny(d, "=<>\"'`$;") || utf8.RuneCountInString(d) > 253 || !strings.Contains(d, ".") && utf8.RuneCountInString(d) < 2 {
 				return "", fmt.Errorf("«%s» не похоже на домен", d)
 			}
@@ -556,6 +573,75 @@ func (p *Panel) SetClientDirectDomains(ctx context.Context, id int64, domains st
 	return p.change(ctx, applyNone, func(s *store.Store) error {
 		return s.SetClientDirectDomains(ctx, id, domains)
 	})
+}
+
+// SetClientSplit sets a fork client's split tunneling: a mode, whether
+// the mode's ready list (Russian sites, blocked services) is included, and
+// the admin's own domains. The server config does not change.
+func (p *Panel) SetClientSplit(ctx context.Context, id int64, mode string, preset bool, extra string) error {
+	list := extra
+	switch mode {
+	case SplitDirect:
+		if preset {
+			list = PresetRU + ", " + extra
+		}
+	case SplitTunnel:
+		if preset {
+			list = PresetBlocked + ", " + extra
+		}
+	case SplitAll, "":
+		list = ""
+	default:
+		return fmt.Errorf("неизвестный режим %q", mode)
+	}
+	list, err := NormalizeDirectDomains(list)
+	if err != nil {
+		return err
+	}
+	if mode == SplitTunnel {
+		if list == "" {
+			return errors.New("укажите сайты, которые пойдут в туннель, или включите готовый список")
+		}
+		sv, err := p.Store.Server(ctx)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(sv.DNS) == "" {
+			return errors.New("для режима «в туннель только заблокированное» у сервера должен быть указан DNS: через него приложение узнаёт, какие запросы вести в туннель")
+		}
+	}
+	direct, tunnel := "", ""
+	switch mode {
+	case SplitDirect:
+		direct = list
+	case SplitTunnel:
+		tunnel = list
+	}
+	return p.change(ctx, applyNone, func(s *store.Store) error {
+		return s.SetClientSplit(ctx, id, direct, tunnel)
+	})
+}
+
+// SplitOf describes a client's split tunneling for the form.
+func SplitOf(c store.Client) (mode string, preset bool, extra string) {
+	list, mode, presetName := c.DirectDomains, SplitDirect, PresetRU
+	if c.TunnelDomains != "" {
+		list, mode, presetName = c.TunnelDomains, SplitTunnel, PresetBlocked
+	}
+	if list == "" {
+		return SplitAll, true, ""
+	}
+	var rest []string
+	for _, x := range strings.Split(list, ",") {
+		x = strings.TrimSpace(x)
+		switch {
+		case x == presetName:
+			preset = true
+		case x != "":
+			rest = append(rest, x)
+		}
+	}
+	return mode, preset, strings.Join(rest, ", ")
 }
 
 // SetClientPortRotation turns local port rotation on ("120-300") or off
@@ -595,7 +681,7 @@ func (p *Panel) renderClientConfig(ctx context.Context, c store.Client) (store.C
 	return c, gen.ClientConfig(gen.Client{
 		PrivateKey: c.Keys.Private, PSK: c.PSK, Address: c.Address, DNS: sv.DNS, MTU: sv.MTU,
 		IPackets: ipk, ServerPublicKey: sv.Keys.Public, Endpoint: gen.HostPort(sv.Endpoint, sv.ListenPort),
-		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, DirectDomains: forkOnly(c, c.DirectDomains), Obf: sv.Obf,
+		DisableCookies: sv.DisableCookies, PortRotation: c.PortRotation, DirectDomains: forkOnly(c, c.DirectDomains), TunnelDomains: forkOnly(c, c.TunnelDomains), Obf: sv.Obf,
 	}), nil
 }
 
@@ -706,6 +792,9 @@ func (p *Panel) CollectStats(ctx context.Context, interval time.Duration) {
 	for {
 		if err := p.collectOnce(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("stats: %v", err)
+		}
+		if ctx.Err() == nil {
+			p.checkAlarm(ctx)
 		}
 		select {
 		case <-ctx.Done():

@@ -338,15 +338,44 @@ func TestReissueAndForkClient(t *testing.T) {
 	if !strings.Contains(b, "от 10 секунд") {
 		t.Fatalf("too short interval: %s", firstMsg(b))
 	}
-	b = body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {"120-300"}, "direct_ru": {"on"}, "direct_extra": {"Example.org"}}))
+	fork := func(split, preset, extra string) string {
+		return body(e.post(t, "clients/1/port-rotation", url.Values{"fork": {"on"}, "interval": {"120-300"},
+			"split": {split}, "split_preset": {preset}, "split_extra": {extra}}))
+	}
+	b = fork("direct", "on", "Example.org")
 	if !strings.Contains(b, "мимо туннеля") {
 		t.Fatalf("direct sites: %s", firstMsg(b))
 	}
-	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "DirectDomains = preset:ru, example.org") {
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "DirectDomains = preset:ru, example.org") || strings.Contains(conf, "TunnelDomains") {
 		t.Fatal("direct sites not in the config")
 	}
-	if _, page := e.get(t, "clients/1"); !strings.Contains(page, `name="direct_ru" checked`) || !strings.Contains(page, `value="example.org"`) {
+	if _, page := e.get(t, "clients/1"); !strings.Contains(page, `value="direct" checked`) || !strings.Contains(page, `name="split_preset" checked`) || !strings.Contains(page, `value="example.org"`) {
 		t.Fatal("client page does not show the direct sites")
+	}
+	// only the blocked sites into the tunnel: needs DNS on the server, and
+	// the other list goes
+	if b := fork("tunnel", "on", ""); !strings.Contains(b, "должен быть указан DNS") {
+		t.Fatalf("tunnel-only without DNS: %s", firstMsg(b))
+	}
+	sv, _ := e.st.Server(context.Background())
+	sv.DNS = "1.1.1.1"
+	e.st.SaveServer(context.Background(), sv)
+	b = fork("tunnel", "on", "")
+	if !strings.Contains(b, "В туннель пойдут только сайты из списка") {
+		t.Fatalf("tunnel-only: %s", firstMsg(b))
+	}
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "TunnelDomains = preset:blocked") || strings.Contains(conf, "DirectDomains") {
+		t.Fatal("tunnel-only not in the config")
+	}
+	if _, page := e.get(t, "clients/1"); !strings.Contains(page, `value="tunnel" checked`) {
+		t.Fatal("client page does not show tunnel-only")
+	}
+	if b := fork("tunnel", "", ""); !strings.Contains(b, "укажите сайты") {
+		t.Fatalf("empty tunnel list accepted: %s", firstMsg(b))
+	}
+	fork("all", "on", "ignored.example")
+	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "Domains =") {
+		t.Fatal("\"everything through the tunnel\" left a list")
 	}
 	body(e.post(t, "clients/1/port-rotation", url.Values{}))
 	if _, conf := e.get(t, "clients/1/config"); strings.Contains(conf, "PortRotation") || strings.Contains(conf, "DirectDomains") {
@@ -579,4 +608,135 @@ func extractLink(t *testing.T, page string) string {
 	}
 	rest := page[i+len(open):]
 	return strings.TrimSpace(rest[:strings.Index(rest, "<")])
+}
+
+// webForkCore is the fork under systemd, with a fallback switch.
+type webForkCore struct {
+	*fakeCore
+	fallback string
+}
+
+func (c *webForkCore) Detect(context.Context) awg.CoreInfo {
+	return awg.CoreInfo{Userspace: "amneziawg-go 0.0.20250522 (lxstVxnteezy fork)", Fork: true, Systemd: true}
+}
+func (c *webForkCore) Diag(context.Context) (*awg.Diag, error) {
+	return &awg.Diag{Peers: map[string]awg.PeerDiag{}, Fallback: c.fallback}, nil
+}
+func (c *webForkCore) SavedFallback() string { return c.fallback }
+func (c *webForkCore) SetFallback(_ context.Context, target string) error {
+	c.fallback = target
+	return nil
+}
+
+func TestFallbackCard(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	if _, b := e.get(t, "server"); !strings.Contains(b, "Ядро без fallback") || strings.Contains(b, "Включить fallback") {
+		t.Fatal("official core: no warning, or a switch it cannot use")
+	}
+
+	core := &webForkCore{fakeCore: e.core}
+	e.p.Core = core
+	e.p.Probe = func(_ context.Context, addr string, _ [][]byte) (bool, error) { return addr == "127.0.0.1:443", nil }
+	if _, b := e.get(t, "server"); !strings.Contains(b, "Маскировка под QUIC без fallback") || !strings.Contains(b, "Включить fallback") {
+		t.Fatal("fork without fallback: no warning or no switch")
+	}
+	b := body(e.post(t, "server/fallback-on", nil))
+	if core.fallback != panel.FallbackH3 || !strings.Contains(b, "Fallback включён") {
+		t.Fatalf("fallback-on: core %q", core.fallback)
+	}
+	if !strings.Contains(b, "отвечает на QUIC как сайт") || !strings.Contains(b, "Выключить fallback") {
+		t.Fatal("server page after fallback-on lacks the status or the switch")
+	}
+	body(e.post(t, "server/fallback-off", nil))
+	if core.fallback != "" {
+		t.Fatalf("fallback-off: core %q", core.fallback)
+	}
+	if _, b := e.get(t, "audit"); !strings.Contains(b, "Включение fallback на сайт") {
+		t.Fatal("the switch is not in the journal")
+	}
+}
+
+type listenFakeHost struct {
+	fakeHost
+	ls []host.Listener
+}
+
+func (h *listenFakeHost) Listeners() ([]host.Listener, error) { return h.ls, nil }
+
+func TestNeighboursCard(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	if _, b := e.get(t, "server"); strings.Contains(b, "Что ещё слушает") {
+		t.Fatal("neighbours card without access to the host")
+	}
+	e.p.Host = &listenFakeHost{ls: []host.Listener{
+		{Proto: "udp", Addr: netip.MustParseAddrPort("0.0.0.0:443"), Process: "amneziawg-go"},
+		{Proto: "udp", Addr: netip.MustParseAddrPort("0.0.0.0:51820"), Kernel: true},
+		{Proto: "tcp", Addr: netip.MustParseAddrPort("203.0.113.5:8443"), Process: "xray"},
+	}}
+	_, b := e.get(t, "server")
+	for _, want := range []string{"Что ещё слушает на этом IP", "AmneziaWG — этот сервер", "51820/udp", "ядро", "Xray / V2Ray / sing-box", "203.0.113.5", "бан за соседа отключит и AWG"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("server page lacks %q", want)
+		}
+	}
+}
+
+type webAlerts struct{ sent []panel.Alert }
+
+func (w *webAlerts) Send(_ context.Context, _ panel.AlertSettings, a panel.Alert) error {
+	w.sent = append(w.sent, a)
+	return nil
+}
+
+func TestTrafficJournalAlerts(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	ctx := context.Background()
+	body(e.post(t, "setup", url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}))
+	if _, b := e.get(t, ""); strings.Contains(b, "Трафик сервера") {
+		t.Fatal("traffic card without clients")
+	}
+	body(e.post(t, "clients", url.Values{"name": {"phone"}}))
+	if _, b := e.get(t, ""); !strings.Contains(b, "Пока нет данных") {
+		t.Fatal("empty traffic not explained")
+	}
+	c := mustClient(t, e, 1)
+	e.st.UpdateStats(ctx, []store.PeerStat{{PublicKey: c.Keys.Public, Rx: 3 << 20, Tx: 50 << 20, LastHandshake: time.Now()}})
+	e.st.AddStageChange(ctx, store.StageChange{ClientID: 1, At: time.Now().Add(-time.Hour), Code: "stalled", Level: "bad", Title: "Передача обрывается"})
+	e.st.AddStageChange(ctx, store.StageChange{ClientID: 1, At: time.Now(), Code: "ok", Level: "ok", Title: "Соединение работает"})
+
+	_, b := e.get(t, "")
+	for _, want := range []string{"Трафик сервера", "53.0 МБ", "Больше всего за 30 дней", "phone", "100 %", `class="b-to"`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("clients page lacks %q", want)
+		}
+	}
+	_, b = e.get(t, "clients/1")
+	for _, want := range []string{"Последние сутки, по часам", "Журнал соединения", "Передача обрывается", "к клиенту 50.0 МБ"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("client page lacks %q", want)
+		}
+	}
+
+	rec := &webAlerts{}
+	e.p.Alerts = rec
+	token := "123456789:AAH" + strings.Repeat("x", 32)
+	b = body(e.post(t, "server/alerts", url.Values{"telegram_token": {token}, "telegram_chat": {"-1001"}}))
+	if !strings.Contains(b, "Уведомления сохранены") || strings.Contains(b, token) || !strings.Contains(b, "сохранён — оставьте пустым") {
+		t.Fatal("alerts not saved, or the token is on the page")
+	}
+	body(e.post(t, "server/alerts-test", nil))
+	if len(rec.sent) != 1 || rec.sent[0].Event != "test" {
+		t.Fatalf("test alert: %+v", rec.sent)
+	}
+	if b := body(e.post(t, "server/alerts", url.Values{"telegram_chat": {"-1001"}, "webhook_url": {"ftp://x"}})); !strings.Contains(b, "адрес вебхука") {
+		t.Fatal("bad webhook accepted")
+	}
 }
