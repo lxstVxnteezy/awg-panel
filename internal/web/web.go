@@ -513,6 +513,16 @@ type serverPageData struct {
 	Alerts       panel.AlertSettings // the token is never sent to the page
 	AlertToken   bool                // a token is saved
 	HeaderLoss   string              // "0.35 %" when wide H ranges drop packets (old databases); "" otherwise
+	Junk         junkView
+}
+
+// junkView is the junk block of the server page.
+type junkView struct {
+	Jc, Jmin, Jmax int  // what goes into configs
+	Set            bool // the administrator chose them
+	IPackets       bool // the level sends QUIC Initials (default Jc is then 0)
+	Level10        bool // AWG 1.0: junk is the only thing ahead of the handshake
+	MaxJc, MaxSize int
 }
 
 func (s *Server) coreData(ctx context.Context, d *serverPageData) {
@@ -612,6 +622,9 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request) {
 	_, ipErr := netip.ParseAddr(sv.Endpoint)
 	d.EndpointIsIP = ipErr == nil
 	// a share this size is what the generator's narrow ranges give at most
+	d.Junk = junkView{Jc: sv.Obf.JunkCount(), Jmin: sv.Obf.Jmin, Jmax: sv.Obf.Jmax, Set: sv.Obf.JunkSet,
+		IPackets: sv.Obf.Level.HasIPackets(), Level10: sv.Obf.Level == gen.Level10,
+		MaxJc: gen.MaxJunkCount, MaxSize: gen.MaxJunkSize}
 	if loss := sv.Obf.HeaderLoss(); loss > 0.0001 {
 		d.HeaderLoss = strconv.FormatFloat(loss*100, 'f', 2, 64) + " %"
 	}
@@ -668,6 +681,31 @@ func (s *Server) serverAction(w http.ResponseWriter, r *http.Request) {
 	case "alerts-test":
 		action = "Проверка уведомлений"
 		err, ok = s.p.TestAlert(ctx), "Проверочное сообщение отправлено."
+	case "junk":
+		action = "Изменение junk-пакетов"
+		reset := r.PostFormValue("reset") != ""
+		var jc, jmin, jmax int
+		if !reset {
+			var errs []error
+			for _, f := range []struct {
+				name string
+				v    *int
+			}{{"jc", &jc}, {"jmin", &jmin}, {"jmax", &jmax}} {
+				n, e := strconv.Atoi(strings.TrimSpace(r.PostFormValue(f.name)))
+				if e != nil {
+					errs = append(errs, fmt.Errorf("%s: нужно целое число", strings.ToUpper(f.name[:1])+f.name[1:]))
+				}
+				*f.v = n
+			}
+			err = errors.Join(errs...)
+		}
+		if err == nil {
+			err = s.p.SetJunk(ctx, reset, jc, jmin, jmax)
+		}
+		ok = "Junk сохранён. Клиенты получат его со следующим конфигом; выданные конфиги продолжают работать."
+		if reset {
+			ok = "Junk возвращён по умолчанию. Клиенты получат его со следующим конфигом."
+		}
 	case "regenerate":
 		action = "Обновление параметров обфускации"
 		err, ok = s.p.RegenerateObfuscation(ctx), "Параметры обфускации обновлены. Все клиенты должны заново импортировать конфиги."
