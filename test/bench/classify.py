@@ -101,6 +101,15 @@ def features(pk):
         late = [x for x in sel if x[0] - t0 > EARLY]
         f[f"{name}_long_header_after_start"] = sum(x[3] & 0x80 != 0 for x in late)
         f[f"{name}_initials_after_start"] = sum(is_initial(x[4]) for x in late)
+    # what the client sends before the server's first packet: a QUIC
+    # client sends its Initials and waits, anything else there (junk, the
+    # tunnel's handshake) is a packet QUIC cannot send yet
+    before = []
+    for x in pk:
+        if not x[1]:
+            break
+        before.append(x)
+    f["up_before_answer_not_initial"] = sum(not is_initial(x[4]) for x in before)
     up_b = sum(x[2] for x in pk if x[1])
     down_b = sum(x[2] for x in pk if not x[1])
     dur = pk[-1][0] - t0
