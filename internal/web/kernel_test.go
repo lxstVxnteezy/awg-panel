@@ -85,3 +85,50 @@ func TestWideHeaderRangesWarning(t *testing.T) {
 		t.Fatal("the warning stays after regeneration")
 	}
 }
+
+// Junk set on the server page reaches client and server configs, survives
+// "Сгенерировать заново" and goes back to the default on reset.
+func TestJunkSettings(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	setup := url.Values{"endpoint": {"vpn.example.com"}, "listen_port": {"443"}, "subnet": {"10.66.66.0/24"},
+		"dns": {"1.1.1.1"}, "mtu": {"1280"}, "level": {"3.1"}, "interface": {"awg0"}}
+	e.post(t, "setup", setup).Body.Close()
+	e.post(t, "clients", url.Values{"name": {"phone"}}).Body.Close()
+
+	if _, page := e.get(t, "server"); !strings.Contains(page, "server/junk") {
+		t.Fatal("no junk form on the server page")
+	}
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "Jc = 0\n") {
+		t.Fatal("default Jc with QUIC Initials should be 0")
+	}
+
+	if b := body(e.post(t, "server/junk", url.Values{"jc": {"4"}, "jmin": {"50"}, "jmax": {"300"}})); !strings.Contains(b, "Junk сохранён") {
+		t.Fatalf("set junk: %s", firstMsg(b))
+	}
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "Jc = 4\nJmin = 50\nJmax = 300\n") {
+		t.Fatalf("client config lacks the chosen junk:\n%s", conf)
+	}
+	if !strings.Contains(e.core.conf, "Jc = 4\n") {
+		t.Fatal("server config lacks the chosen junk")
+	}
+
+	e.post(t, "server/regenerate", url.Values{}).Body.Close()
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "Jc = 4\nJmin = 50\nJmax = 300\n") {
+		t.Fatal("regeneration dropped the chosen junk")
+	}
+
+	if b := body(e.post(t, "server/junk", url.Values{"jc": {"11"}, "jmin": {"50"}, "jmax": {"300"}})); !strings.Contains(b, "Jc должен быть") {
+		t.Fatalf("Jc 11 accepted: %s", firstMsg(b))
+	}
+	if b := body(e.post(t, "server/junk", url.Values{"jc": {"x"}, "jmin": {"50"}, "jmax": {"300"}})); !strings.Contains(b, "целое число") {
+		t.Fatalf("Jc x accepted: %s", firstMsg(b))
+	}
+
+	if b := body(e.post(t, "server/junk", url.Values{"reset": {"1"}})); !strings.Contains(b, "по умолчанию") {
+		t.Fatalf("reset: %s", firstMsg(b))
+	}
+	if _, conf := e.get(t, "clients/1/config"); !strings.Contains(conf, "Jc = 0\n") {
+		t.Fatal("reset did not bring back Jc = 0")
+	}
+}

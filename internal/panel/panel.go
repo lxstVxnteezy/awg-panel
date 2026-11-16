@@ -325,9 +325,11 @@ func (p *Panel) UpdateServer(ctx context.Context, in SetupInput) (warns []Warnin
 		clientsChanged = levelChanged || sniChanged || in.Endpoint != sv.Endpoint ||
 			in.ListenPort != sv.ListenPort || in.MTU != sv.MTU || in.DNS != sv.DNS || in.DisableCookies != sv.DisableCookies
 		if levelChanged {
+			old := sv.Obf
 			if sv.Obf, err = gen.NewObfuscation(in.Level); err != nil {
 				return err
 			}
+			sv.Obf.KeepJunk(old)
 		}
 		sv.Endpoint, sv.ListenPort, sv.DNS, sv.MTU, sv.WAN, sv.SNI, sv.DisableCookies =
 			in.Endpoint, in.ListenPort, in.DNS, in.MTU, in.WAN, in.SNI, in.DisableCookies
@@ -350,13 +352,35 @@ func (p *Panel) RegenerateObfuscation(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		old := sv.Obf
 		if sv.Obf, err = gen.NewObfuscation(sv.Obf.Level); err != nil {
 			return err
 		}
+		sv.Obf.KeepJunk(old) // the administrator's choice, not a parameter to hide
 		if err := s.SaveServer(ctx, sv); err != nil {
 			return err
 		}
 		return regenIPackets(ctx, s, sv)
+	})
+}
+
+// SetJunk sets Jc, Jmin and Jmax for everyone (reset: back to the
+// default). Junk is only sent, never checked: the two sides need not
+// agree, so configs already handed out keep working; clients get the new
+// values with their next config. The server config carries them too, so
+// the interface is restarted.
+func (p *Panel) SetJunk(ctx context.Context, reset bool, jc, jmin, jmax int) error {
+	return p.change(ctx, applyRestart, func(s *store.Store) error {
+		sv, err := s.Server(ctx)
+		if err != nil {
+			return err
+		}
+		if reset {
+			sv.Obf.ResetJunk()
+		} else if err := sv.Obf.SetJunk(jc, jmin, jmax); err != nil {
+			return err
+		}
+		return s.SaveServer(ctx, sv)
 	})
 }
 

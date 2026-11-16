@@ -65,10 +65,13 @@ type Obfuscation struct {
 	Jc   int `json:"jc"`
 	Jmin int `json:"jmin"`
 	Jmax int `json:"jmax"`
-	S1   int `json:"s1"`
-	S2   int `json:"s2"`
-	S3   int `json:"s3,omitempty"`
-	S4   int `json:"s4,omitempty"`
+	// JunkSet: the administrator chose Jc, Jmin and Jmax; they go into
+	// configs as they are and survive regeneration (see JunkCount).
+	JunkSet bool `json:"junk_set,omitempty"`
+	S1      int  `json:"s1"`
+	S2      int  `json:"s2"`
+	S3      int  `json:"s3,omitempty"`
+	S4      int  `json:"s4,omitempty"`
 
 	H1 string `json:"h1"`
 	H2 string `json:"h2"`
@@ -223,17 +226,52 @@ func NewObfuscation(level Level) (Obfuscation, error) {
 	return o, nil
 }
 
-// JunkCount is the Jc that goes into configs. With I-packets the flow
-// begins with a QUIC Initial, after which a browser waits for the server;
-// a burst of random datagrams right after the Initial is a tell of its
-// own, and the Initial already hides the handshake that junk was meant
-// to hide (AWG 1.0). Older databases keep their stored Jc, so this is
-// decided here and not only by NewObfuscation.
+// JunkCount is the Jc that goes into configs: the administrator's value
+// when they set one, else 0 with I-packets and the generated count
+// without. The default of 0: with I-packets the flow begins with a QUIC
+// Initial, after which a browser waits for the server, so a burst of
+// random datagrams right after the Initial is a tell of its own, and the
+// Initial already hides the handshake that junk was meant to hide (AWG
+// 1.0). Whether a DPI looks that far is not measured, hence the choice.
+// Older databases keep their stored Jc, so this is decided here and not
+// only by NewObfuscation.
 func (o Obfuscation) JunkCount() int {
-	if o.Level.HasIPackets() {
-		return 0
+	if o.JunkSet || !o.Level.HasIPackets() {
+		return o.Jc
 	}
-	return o.Jc
+	return 0
+}
+
+// Limits of the junk settings an administrator may choose.
+const (
+	// MaxJunkCount: official AmneziaVPN and AmneziaWG apps take Jc up to 10.
+	MaxJunkCount = 10
+	// MaxJunkSize: a junk datagram larger than the path MTU is fragmented,
+	// which is a tell of its own; a real QUIC packet is at most ~1250 bytes.
+	MaxJunkSize = 1280
+)
+
+// SetJunk sets Jc, Jmin and Jmax to the administrator's choice.
+func (o *Obfuscation) SetJunk(jc, jmin, jmax int) error {
+	if jc < 0 || jc > MaxJunkCount {
+		return fmt.Errorf("Jc должен быть от 0 до %d: официальные приложения больше не принимают", MaxJunkCount)
+	}
+	if jmin < 1 || jmax > MaxJunkSize || jmin > jmax {
+		return fmt.Errorf("нужно 1 ≤ Jmin ≤ Jmax ≤ %d байт (больше — фрагментация на пути)", MaxJunkSize)
+	}
+	o.Jc, o.Jmin, o.Jmax, o.JunkSet = jc, jmin, jmax, true
+	return nil
+}
+
+// ResetJunk goes back to the default (JunkCount); the sizes stay.
+func (o *Obfuscation) ResetJunk() { o.JunkSet = false }
+
+// KeepJunk carries an administrator's junk choice from old parameters into
+// newly generated ones.
+func (o *Obfuscation) KeepJunk(old Obfuscation) {
+	if old.JunkSet {
+		o.Jc, o.Jmin, o.Jmax, o.JunkSet = old.Jc, old.Jmin, old.Jmax, true
+	}
 }
 
 // KernelChainBudget is how many netlink bytes I1-I5 may take together in

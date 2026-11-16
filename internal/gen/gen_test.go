@@ -379,3 +379,47 @@ func TestCompactIPacketsFitKernelModule(t *testing.T) {
 		t.Errorf("compact I-packets take %d netlink bytes, the module takes %d", n, KernelChainBudget)
 	}
 }
+
+// The administrator's junk goes into configs as chosen, Jc = 0 included
+// on a level without I-packets, and survives regeneration.
+func TestJunkChoice(t *testing.T) {
+	o, err := NewObfuscation(Level31)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.JunkCount() != 0 {
+		t.Fatal("default Jc with I-packets should be 0")
+	}
+	if err := o.SetJunk(4, 50, 300); err != nil {
+		t.Fatal(err)
+	}
+	if o.JunkCount() != 4 || o.Jmin != 50 || o.Jmax != 300 {
+		t.Fatalf("set 4/50/300, got %d/%d/%d", o.JunkCount(), o.Jmin, o.Jmax)
+	}
+	n, _ := NewObfuscation(Level31)
+	n.KeepJunk(o)
+	if n.JunkCount() != 4 || n.Jmin != 50 || n.Jmax != 300 || !n.JunkSet {
+		t.Fatal("regeneration lost the administrator's junk")
+	}
+	n.ResetJunk()
+	if n.JunkCount() != 0 {
+		t.Fatal("reset should bring back the default")
+	}
+
+	o10, _ := NewObfuscation(Level10)
+	if o10.JunkCount() < 3 {
+		t.Fatal("1.0 has no I-packets: junk is on by default")
+	}
+	if err := o10.SetJunk(0, 40, 100); err != nil || o10.JunkCount() != 0 {
+		t.Fatal("Jc = 0 is a valid choice")
+	}
+
+	for _, bad := range [][3]int{{-1, 40, 100}, {MaxJunkCount + 1, 40, 100}, {3, 0, 100}, {3, 200, 100}, {3, 40, MaxJunkSize + 1}} {
+		if err := o.SetJunk(bad[0], bad[1], bad[2]); err == nil {
+			t.Errorf("SetJunk%v accepted", bad)
+		}
+	}
+	if o.JunkCount() != 4 {
+		t.Fatal("a rejected value changed the settings")
+	}
+}
